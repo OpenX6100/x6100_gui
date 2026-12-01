@@ -475,15 +475,8 @@ static x6100_mode_t get_next_mode_ssb(bool long_press) {
     return mode;
 }
 
-static void change_mode(keypad_key_t key, keypad_state_t state) {
-    switch (state) {
-        case KEYPAD_LONG:
-        case KEYPAD_RELEASE:
-            break;
-        default:
-            return;
-    }
-
+/* Says the mode and switches to it: the front mode keys and the hand mic's MODE. */
+static void set_mode_announced(x6100_mode_t next_mode) {
     // Define mode->text struct
     typedef struct {
         x6100_mode_t    mode;
@@ -501,6 +494,24 @@ static void change_mode(keypad_key_t key, keypad_state_t state) {
         {.mode=x6100_mode_usb, .msg="USB modulation"},
     };
 
+    for (size_t i = 0; i < sizeof(modes_text)/sizeof(modes_text[0]); i++) {
+        if (modes_text[i].mode == next_mode) {
+            voice_say_text_fmt(modes_text[i].msg);
+            break;
+        }
+    }
+    cparam_i_set(cfg.cur.mode(), next_mode);
+}
+
+static void change_mode(keypad_key_t key, keypad_state_t state) {
+    switch (state) {
+        case KEYPAD_LONG:
+        case KEYPAD_RELEASE:
+            break;
+        default:
+            return;
+    }
+
     // find next mode
     x6100_mode_t    next_mode;
     switch (key) {
@@ -517,13 +528,105 @@ static void change_mode(keypad_key_t key, keypad_state_t state) {
             break;
     }
 
-    for (size_t i = 0; i < sizeof(modes_text)/sizeof(modes_text[0]); i++) {
-        if (modes_text[i].mode == next_mode) {
-            voice_say_text_fmt(modes_text[i].msg);
+    set_mode_announced(next_mode);
+}
+
+/* Hand mic MODE key (VE7NHW, 2026-12-01). Press: the next mode in
+ * LSB, USB, CW, CW-R, AM, FM (LSB-D and USB-D count as LSB and USB).
+ * Long press: plain <-> digital in LSB/USB, as the front SSB key's. */
+static void hkey_mode(hkey_state_t state) {
+    x6100_mode_t mode = cparam_i_get(cfg.cur.mode());
+    x6100_mode_t next_mode;
+
+    if (lm_get_mode()) {
+        return;
+    }
+
+    if (state == HKEY_RELEASE) {
+        switch (mode) {
+            case x6100_mode_lsb:
+            case x6100_mode_lsb_dig: next_mode = x6100_mode_usb; break;
+            case x6100_mode_usb:
+            case x6100_mode_usb_dig: next_mode = x6100_mode_cw;  break;
+            case x6100_mode_cw:      next_mode = x6100_mode_cwr; break;
+            case x6100_mode_cwr:     next_mode = x6100_mode_am;  break;
+            case x6100_mode_am:      next_mode = x6100_mode_nfm; break;
+            case x6100_mode_nfm:
+            default:                 next_mode = x6100_mode_lsb; break;
+        }
+    } else if (state == HKEY_LONG) {
+        switch (mode) {
+            case x6100_mode_lsb:     next_mode = x6100_mode_lsb_dig; break;
+            case x6100_mode_lsb_dig: next_mode = x6100_mode_lsb;     break;
+            case x6100_mode_usb:     next_mode = x6100_mode_usb_dig; break;
+            case x6100_mode_usb_dig: next_mode = x6100_mode_usb;     break;
+            default:
+                msg_tiny_set_text_fmt("Not used in this mode");
+                return;
+        }
+    } else {
+        return;
+    }
+
+    set_mode_announced(next_mode);
+}
+
+/* Hand mic FIL key (VE7NHW, 2026-12-01): steps the filter bandwidth
+ * through a few fixed widths for the mode, wider on a press, narrower on a
+ * long press, round at the ends. Set as the BW knob does (SSB keeps the
+ * filter's centre; CW stays on the key tone). */
+static void hkey_fil(hkey_state_t state) {
+    static const int32_t ssb[] = {1800, 2100, 2400, 2700, 3000};
+    static const int32_t cw[]  = {100, 250, 500, 1000};
+    static const int32_t am[]  = {3000, 4000, 5000, 6000};
+
+    const int32_t *widths;
+    size_t         n;
+
+    if (state != HKEY_RELEASE && state != HKEY_LONG) {
+        return;
+    }
+
+    switch (cparam_i_get(cfg.cur.mode())) {
+        case x6100_mode_cw:
+        case x6100_mode_cwr:
+            widths = cw;
+            n = sizeof(cw) / sizeof(cw[0]);
             break;
+        case x6100_mode_am:
+        case x6100_mode_nfm:
+            widths = am;
+            n = sizeof(am) / sizeof(am[0]);
+            break;
+        default:
+            widths = ssb;
+            n = sizeof(ssb) / sizeof(ssb[0]);
+            break;
+    }
+
+    /* 5 Hz of slack: a width set from the edges may be a few Hz off */
+    int32_t bw   = cparam_i_get(cfg.filter.bw());
+    int32_t next = (state == HKEY_RELEASE) ? widths[0] : widths[n - 1];
+
+    if (state == HKEY_RELEASE) {
+        for (size_t i = 0; i < n; i++) {
+            if (widths[i] > bw + 5) {
+                next = widths[i];
+                break;
+            }
+        }
+    } else {
+        for (size_t i = n; i > 0; i--) {
+            if (widths[i - 1] < bw - 5) {
+                next = widths[i - 1];
+                break;
+            }
         }
     }
-    cparam_i_set(cfg.cur.mode(), next_mode);
+
+    cparam_i_set(cfg.filter.bw(), next);
+    msg_update_text_fmt("Filter bw: %i Hz", (int)cparam_i_get(cfg.filter.bw()));
+    voice_say_int("Filter bandwidth", next);
 }
 
 /* PRE and ATT on/off: the front PRE key (press / long press) and the
@@ -1019,6 +1122,14 @@ static void main_screen_hkey_cb(lv_event_t * e) {
             } else if (hkey->state == HKEY_LONG) {
                 main_screen_action(param_i_get(cfg.keys.long_f2()));
             }
+            break;
+
+        case HKEY_MODE:
+            hkey_mode(hkey->state);
+            break;
+
+        case HKEY_FIL:
+            hkey_fil(hkey->state);
             break;
 
         default:
