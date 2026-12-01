@@ -496,7 +496,7 @@ static void set_mode_announced(x6100_mode_t next_mode) {
 
     for (size_t i = 0; i < sizeof(modes_text)/sizeof(modes_text[0]); i++) {
         if (modes_text[i].mode == next_mode) {
-            voice_say_text_fmt(modes_text[i].msg);
+            voice_say_text_fmt("%s", modes_text[i].msg);
             break;
         }
     }
@@ -531,6 +531,12 @@ static void change_mode(keypad_key_t key, keypad_state_t state) {
     set_mode_announced(next_mode);
 }
 
+/* The mode is locked: by the user or by an open app (FT8, JS8, ...). */
+static void hkey_say_locked(void) {
+    msg_tiny_set_text_fmt("Mode locked");
+    voice_say_text_fmt("Mode locked");
+}
+
 /* Hand mic MODE key (VE7NHW, 2026-12-01). Press: the next mode in
  * LSB, USB, CW, CW-R, AM, FM (LSB-D and USB-D count as LSB and USB).
  * Long press: plain <-> digital in LSB/USB, as the front SSB key's. */
@@ -538,7 +544,11 @@ static void hkey_mode(hkey_state_t state) {
     x6100_mode_t mode = cparam_i_get(cfg.cur.mode());
     x6100_mode_t next_mode;
 
+    if (state != HKEY_RELEASE && state != HKEY_LONG) {
+        return;
+    }
     if (lm_get_mode()) {
+        hkey_say_locked();
         return;
     }
 
@@ -562,10 +572,9 @@ static void hkey_mode(hkey_state_t state) {
             case x6100_mode_usb_dig: next_mode = x6100_mode_usb;     break;
             default:
                 msg_tiny_set_text_fmt("Not used in this mode");
+                voice_say_text_fmt("Not used in this mode");
                 return;
         }
-    } else {
-        return;
     }
 
     set_mode_announced(next_mode);
@@ -584,6 +593,11 @@ static void hkey_fil(hkey_state_t state) {
     size_t         n;
 
     if (state != HKEY_RELEASE && state != HKEY_LONG) {
+        return;
+    }
+    /* An app that owns the mode (FT8, JS8, WSPR, ...) owns the filter too */
+    if (lm_get_mode()) {
+        hkey_say_locked();
         return;
     }
 
@@ -625,8 +639,10 @@ static void hkey_fil(hkey_state_t state) {
     }
 
     cparam_i_set(cfg.filter.bw(), next);
-    msg_update_text_fmt("Filter bw: %i Hz", (int)cparam_i_get(cfg.filter.bw()));
-    voice_say_int("Filter bandwidth", next);
+    /* what was set: the settings may clip it at the edges */
+    bw = cparam_i_get(cfg.filter.bw());
+    msg_update_text_fmt("Filter bw: %i Hz", (int)bw);
+    voice_say_int("Filter bandwidth", bw);
 }
 
 /* PRE and ATT on/off: the front PRE key (press / long press) and the
