@@ -29,6 +29,9 @@ typedef enum {
     ACTION_BAT_INFO,
     ACTION_NR_TOGGLE,
     ACTION_NB_TOGGLE,
+    /* Saved on the card (hand mic F1/F2), so written out: never change them */
+    ACTION_PRE_TOGGLE = 10,
+    ACTION_ATT_TOGGLE = 11,
 
     /* The ACTION_APP_* values are saved on the card (long-press keys), so
      * each is written out and never reused or changed; a new app takes

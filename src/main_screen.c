@@ -110,6 +110,8 @@ static void freq_shift(int16_t diff, uint16_t dt);
 static void next_freq_step(bool up);
 static void toggle_atu_enabled();
 
+static void toggle_pre(void);
+static void toggle_att(void);
 static void keypad_pre(const event_keypad_t *kp);
 static void keypad_band(const event_keypad_t *kp, bool up);
 static void keypad_mode(const event_keypad_t *kp);
@@ -352,6 +354,14 @@ void main_screen_action(press_action_t action) {
             msg_update_text_fmt("#FFFFFF NB: %s", b ? "On" : "Off");
             break;
 
+        case ACTION_PRE_TOGGLE:
+            toggle_pre();
+            break;
+
+        case ACTION_ATT_TOGGLE:
+            toggle_att();
+            break;
+
         case ACTION_APP_RTTY:
         case ACTION_APP_FT8:
         case ACTION_APP_SWRSCAN:
@@ -516,26 +526,35 @@ static void change_mode(keypad_key_t key, keypad_state_t state) {
     cparam_i_set(cfg.cur.mode(), next_mode);
 }
 
+/* PRE and ATT on/off: the front PRE key (press / long press) and the
+ * hand mic's F1/F2 when set to them. */
+static void toggle_pre(void) {
+    int32_t pre = !cparam_i_get(cfg.cur.pre());
+
+    cparam_i_set(cfg.cur.pre(), pre);
+    voice_say_text_fmt("Preamplifier %s", pre ? "On" : "Off");
+
+    if (param_i_get(cfg.ui.mag_info())) {
+        msg_tiny_set_text_fmt("Pre: %s", pre ? "On" : "Off");
+    }
+}
+
+static void toggle_att(void) {
+    int32_t att = !cparam_i_get(cfg.cur.att());
+
+    cparam_i_set(cfg.cur.att(), att);
+    voice_say_text_fmt("Attenuator %s", att ? "On" : "Off");
+
+    if (param_i_get(cfg.ui.mag_info())) {
+        msg_tiny_set_text_fmt("Att: %s", att ? "On" : "Off");
+    }
+}
+
 static void keypad_pre(const event_keypad_t *kp) {
-    int32_t pre = cparam_i_get(cfg.cur.pre());
-    int32_t att = cparam_i_get(cfg.cur.att());
-
     if (kp->state == KEYPAD_RELEASE) {
-        pre = !pre;
-        cparam_i_set(cfg.cur.pre(), pre);
-        voice_say_text_fmt("Preamplifier %s", pre ? "On" : "Off");
-
-        if (param_i_get(cfg.ui.mag_info())) {
-            msg_tiny_set_text_fmt("Pre: %s", pre ? "On" : "Off");
-        }
+        toggle_pre();
     } else if (kp->state == KEYPAD_LONG) {
-        att = !att;
-        cparam_i_set(cfg.cur.att(), att);
-        voice_say_text_fmt("Attenuator %s", att ? "On" : "Off");
-
-        if (param_i_get(cfg.ui.mag_info())) {
-            msg_tiny_set_text_fmt("Att: %s", att ? "On" : "Off");
-        }
+        toggle_att();
     }
 }
 

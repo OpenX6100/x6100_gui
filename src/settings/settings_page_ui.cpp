@@ -147,6 +147,8 @@ static action_items_t hmic_action_items[] = {
     {.label = " Battery info ",    .action = ACTION_BAT_INFO  },
     {.label = " NR toggle ",       .action = ACTION_NR_TOGGLE },
     {.label = " NB toggle ",       .action = ACTION_NB_TOGGLE },
+    {.label = " PRE toggle ",      .action = ACTION_PRE_TOGGLE},
+    {.label = " ATT toggle ",      .action = ACTION_ATT_TOGGLE},
     {.label = NULL,                .action = ACTION_NONE      }
 };
 
