@@ -58,6 +58,11 @@ uint16_t radio_change_vol(int16_t df);
 
 void radio_change_mute();
 
+/* The speaker silent for a moment (spoken commands, voice_cmd.c: what it
+ * plays would reach the microphone), without touching the volume setting
+ * or mute; false gives it back. Bluetooth listening is left alone. */
+void radio_hold_speaker(bool hold);
+
 /* Bluetooth listening (bt_audio.c): while fn is set the radio's own
  * speaker stays silent and every volume change - VOL knob, Volume
  * button, CAT, mute - goes to fn instead, as 0..55 (0 when muted).

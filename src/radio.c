@@ -407,6 +407,7 @@ bool radio_check_freq(int32_t freq) {
  * speaker can never be left at a volume while the headphones play. */
 static pthread_mutex_t   vol_sink_mux = PTHREAD_MUTEX_INITIALIZER;
 static radio_vol_sink_t  vol_sink = NULL;
+static bool              speaker_hold = false;  /* radio_hold_speaker() */
 
 static void on_volume_change(Subject *subj, void *user_data) {
     int32_t new_val = subject_i_get((SubjectInt*)subj);
@@ -416,6 +417,8 @@ static void on_volume_change(Subject *subj, void *user_data) {
     if (vol_sink) {
         vol_sink(new_val);
         new_val = 0;
+    } else if (speaker_hold) {
+        new_val = 0;    /* stored, given back by radio_hold_speaker(false) */
     }
     WITH_RADIO_LOCK(x6100_control_rxvol_set(new_val));
     pthread_mutex_unlock(&vol_sink_mux);
@@ -429,6 +432,8 @@ void radio_set_volume_sink(radio_vol_sink_t fn) {
     vol = mute ? 0 : param_i_get(cfg.volume());
     if (fn) {
         fn(vol);
+        vol = 0;
+    } else if (speaker_hold) {
         vol = 0;
     }
     WITH_RADIO_LOCK(x6100_control_rxvol_set(vol));
@@ -459,7 +464,18 @@ void radio_change_mute() {
         /* Bluetooth listening: mute the headphones, speaker stays 0. */
         vol_sink(mute ? 0 : param_i_get(cfg.volume()));
     } else {
-        x6100_control_rxvol_set(mute ? 0 : param_i_get(cfg.volume()));
+        x6100_control_rxvol_set(mute || speaker_hold ? 0 : param_i_get(cfg.volume()));
+    }
+    pthread_mutex_unlock(&vol_sink_mux);
+}
+
+void radio_hold_speaker(bool hold) {
+    pthread_mutex_lock(&vol_sink_mux);
+    speaker_hold = hold;
+    if (!vol_sink) {
+        int32_t vol = hold || mute ? 0 : param_i_get(cfg.volume());
+
+        WITH_RADIO_LOCK(x6100_control_rxvol_set(vol));
     }
     pthread_mutex_unlock(&vol_sink_mux);
 }

@@ -105,6 +105,12 @@
 #define HFP_WAIT_STEPS  10
 #define HFP_WAIT_US     400000
 
+/* bt_audio_mic_begin(): the HFP switch above, and pactl, at most. */
+#define MIC_WAIT_S      8
+/* After the last command, back to A2DP once the answer has been heard:
+ * a few seconds, so another command right away needs no switch. */
+#define A2DP_AFTER_S    4
+
 /* Background check for the headphones while listening is on or waiting
  * for them, window open or not. One "pactl list short sinks". */
 #define BG_POLL_S       3
@@ -126,6 +132,7 @@ static struct {
     pthread_t        thread;
     pthread_mutex_t  lock;
     pthread_cond_t   cond;
+    pthread_cond_t   mic_cond;      /* mic_done, for bt_audio_mic_begin() */
     bool             thread_valid;
     bool             quit;
     cmd_t            cmd;
@@ -143,9 +150,21 @@ static struct {
     bool             vol_pending;   /* vol_want not yet sent to the sink */
     bool             speaker_handed;/* worker only: radio_set_volume_sink on */
 
-    /* Local playback on the headphones: listening loopback muted. */
-    bool             pause_want;
+    /* Local playback on the headphones: listening loopback muted. One
+     * count for each user (TTS, a beep, the spoken commands' listening),
+     * so one ending doesn't unmute it under another. */
+    int              pause_refs;
+    bool             pause_want;    /* pause_refs > 0 */
     bool             pause_applied; /* written by the worker only */
+
+    /* Spoken commands (OpenVoiceCommand) from the headset microphone:
+     * bt_audio_mic_begin() asks, the worker puts the card in HFP. */
+    bool             mic_req;
+    bool             mic_done;
+    char             mic_src[96];
+    bool             mic_switched;  /* it was the commands that put the card in HFP */
+    bool             a2dp_req;      /* and back to A2DP when they are done, */
+    time_t           a2dp_at;       /* not before this, nor while anything plays */
 
     /* PTT. ptt_want is what the UI asked for, ptt_on is what the
      * worker has actually done to the radio. */
@@ -157,6 +176,7 @@ static struct {
 } S = {
     .lock          = PTHREAD_MUTEX_INITIALIZER,
     .cond          = PTHREAD_COND_INITIALIZER,
+    .mic_cond      = PTHREAD_COND_INITIALIZER,
     .state         = BT_AUDIO_OFF,
     .module_idx    = -1,
     .latency_ms    = LAT_DEFAULT,
@@ -844,7 +864,7 @@ static char tx_mac[32];
  * of its microphone source. The listening loopback, if running, is
  * moved over to the HFP sink. Only the device listening plays to (or
  * the first headset/speaker) is touched - never a connected phone. */
-static bool ensure_hfp(char *mic, size_t mic_sz)
+static bool ensure_hfp(char *mic, size_t mic_sz, bool *switched)
 {
     char card[96];
     char cmd[200];
@@ -852,6 +872,9 @@ static bool ensure_hfp(char *mic, size_t mic_sz)
     int  i;
 
     mic[0] = '\0';
+    if (switched) {
+        *switched = false;
+    }
     ptt_device(tx_mac, sizeof(tx_mac));
     if (tx_mac[0] == '\0') {
         bt_log("PTT: no headset or speaker connected");
@@ -869,6 +892,9 @@ static bool ensure_hfp(char *mic, size_t mic_sz)
         return false;
     }
     bt_log("PTT: switching %s to HFP", card);
+    if (switched) {
+        *switched = true;
+    }
 
     /* The A2DP sink is about to vanish; take the listening loopback
      * down ourselves and bring it back on the HFP sink afterwards. */
@@ -902,6 +928,49 @@ static bool ensure_hfp(char *mic, size_t mic_sz)
     return (mic[0] != '\0');
 }
 
+/* Back to A2DP after the spoken commands (bt_audio_mic_end()) when it was
+ * they that switched to HFP: listening sounds much better there. Not
+ * after PTT, which keeps HFP on purpose (see the top of bt_audio.h). */
+static void ensure_a2dp(void)
+{
+    char card[96];
+    char sink[96];
+    char cmd[200];
+    bool relisten;
+    int  i;
+
+    if (tx_mac[0] == '\0') {
+        return;
+    }
+    find_card(tx_mac, card, sizeof(card));
+    if (card[0] == '\0') {
+        return;
+    }
+    bt_log("OVC: switching %s back to A2DP", card);
+
+    relisten = (S.module_idx >= 0);
+    unload_module(&S.module_idx);
+
+    snprintf(cmd, sizeof(cmd), "pactl set-card-profile %s a2dp_sink >/dev/null 2>&1", card);
+    (void)run_capture(cmd, NULL, 0);
+
+    for (i = 0; i < HFP_WAIT_STEPS; i++) {
+        find_dev("sinks", "bluez_sink.", SINK_PROFILES, tx_mac, sink, sizeof(sink));
+        if (strstr(sink, ".a2dp_sink") != NULL) {
+            break;
+        }
+        usleep(HFP_WAIT_US);
+    }
+    pthread_mutex_lock(&S.lock);
+    snprintf(S.sink, sizeof(S.sink), "%s", sink);
+    pthread_mutex_unlock(&S.lock);
+    bt_log("OVC: listening on %s", sink[0] != '\0' ? sink : "NOTHING");
+
+    if (relisten) {
+        do_on();
+    }
+}
+
 static void do_ptt_on(void)
 {
     char mic[96];
@@ -909,7 +978,7 @@ static void do_ptt_on(void)
 
     set_ptt_state(BT_PTT_KEYING);
 
-    if (!ensure_hfp(mic, sizeof(mic))) {
+    if (!ensure_hfp(mic, sizeof(mic), NULL)) {
         ptt_give_up(BT_PTT_NO_MIC);
         return;
     }
@@ -997,6 +1066,14 @@ static void ptt_watch(void)
 
 /* ---- Worker ------------------------------------------------------- */
 
+/* The return to A2DP is due: asked for, its time has come and nothing
+ * plays on the headphones (the answer to the command, a beep), which the
+ * switch would cut off. With S.lock held. */
+static bool a2dp_due(void)
+{
+    return S.a2dp_req && now_s() >= S.a2dp_at && S.pause_refs == 0;
+}
+
 static void *worker(void *arg)
 {
     (void)arg;
@@ -1006,23 +1083,25 @@ static void *worker(void *arg)
         bool  ptt_change;
         bool  want;
         bool  on;
+        bool  mic;
+        bool  a2dp;
         bool  bg = false;
 
         pthread_mutex_lock(&S.lock);
         while (!S.quit && S.cmd == CMD_NONE && S.ptt_want == S.ptt_on &&
-               !S.vol_pending &&
+               !S.vol_pending && !S.mic_req && !a2dp_due() &&
                !(S.pause_want != S.pause_applied && S.module_idx >= 0)) {
             bool watch = (S.state == BT_AUDIO_ON ||
                           S.state == BT_AUDIO_NO_SINK);
 
-            if (S.ptt_on || watch) {
+            if (S.ptt_on || watch || S.a2dp_req) {
                 struct timespec ts;
 
                 clock_gettime(CLOCK_REALTIME, &ts);
-                ts.tv_sec += S.ptt_on ? 1 : BG_POLL_S;
+                ts.tv_sec += (S.ptt_on || S.a2dp_req) ? 1 : BG_POLL_S;
                 if (pthread_cond_timedwait(&S.cond, &S.lock, &ts)
                     == ETIMEDOUT) {
-                    bg = !S.ptt_on;
+                    bg = !S.ptt_on && watch;
                     break;
                 }
             } else {
@@ -1037,10 +1116,18 @@ static void *worker(void *arg)
         want = S.ptt_want;
         on = S.ptt_on;
         ptt_change = (want != on);
+        mic = (!ptt_change && S.mic_req);
+        if (mic) {
+            S.mic_req = false;
+        }
+        a2dp = (!ptt_change && !mic && a2dp_due());
+        if (a2dp) {
+            S.a2dp_req = false;
+        }
 
         /* PTT goes ahead of everything else: a poll must never delay
          * unkeying. Any queued command stays queued for the next turn. */
-        if (!ptt_change) {
+        if (!ptt_change && !mic && !a2dp) {
             cmd = S.cmd;
             S.cmd = CMD_NONE;
             if (cmd == CMD_ON || cmd == CMD_RELOAD) {
@@ -1056,6 +1143,33 @@ static void *worker(void *arg)
                 do_ptt_on();
             } else {
                 do_ptt_off(BT_PTT_OFF);
+            }
+            speaker_follow();
+            apply_volume();
+            apply_pause();
+            continue;
+        }
+
+        if (mic) {
+            char src[96];
+            bool switched = false;
+            bool ok = ensure_hfp(src, sizeof(src), &switched);
+
+            pthread_mutex_lock(&S.lock);
+            snprintf(S.mic_src, sizeof(S.mic_src), "%s", ok ? src : "");
+            S.mic_switched = S.mic_switched || switched;
+            S.mic_done = true;
+            pthread_cond_broadcast(&S.mic_cond);
+            pthread_mutex_unlock(&S.lock);
+            speaker_follow();
+            apply_volume();
+            apply_pause();
+            continue;
+        }
+
+        if (a2dp) {
+            if (!on && !want) {         /* PTT keeps HFP */
+                ensure_a2dp();
             }
             speaker_follow();
             apply_volume();
@@ -1246,6 +1360,12 @@ void bt_audio_poll(void)
 
 void bt_ptt_request(bool tx)
 {
+    if (tx && S.thread_valid) {
+        pthread_mutex_lock(&S.lock);
+        S.mic_switched = false;     /* PTT keeps HFP from now on */
+        S.a2dp_req = false;
+        pthread_mutex_unlock(&S.lock);
+    }
     ensure_thread();
 
     pthread_mutex_lock(&S.lock);
@@ -1787,6 +1907,7 @@ bool bt_audio_playback_begin(char *sink, size_t sink_sz)
     on = (S.state == BT_AUDIO_ON && S.sink[0] != '\0');
     if (on) {
         snprintf(sink, sink_sz, "%s", S.sink);
+        S.pause_refs++;
         S.pause_want = true;
         pthread_cond_signal(&S.cond);
     }
@@ -1800,8 +1921,76 @@ void bt_audio_playback_end(void)
         return;
     }
     pthread_mutex_lock(&S.lock);
-    if (S.pause_want) {
+    if (S.pause_refs > 0) {
+        S.pause_refs--;
+    }
+    if (S.pause_want && S.pause_refs == 0) {
         S.pause_want = false;
+        pthread_cond_signal(&S.cond);
+    }
+    pthread_mutex_unlock(&S.lock);
+}
+
+bool bt_audio_mic_begin(char *src, size_t src_sz)
+{
+    struct timespec ts;
+    bool            ok;
+
+    if (src == NULL || src_sz == 0) {
+        return false;
+    }
+    src[0] = '\0';
+    if (!S.thread_valid) {
+        return false;
+    }
+
+    pthread_mutex_lock(&S.lock);
+    if (S.state != BT_AUDIO_ON || S.sink[0] == '\0' || S.ptt_want || S.ptt_on) {
+        pthread_mutex_unlock(&S.lock);
+        return false;
+    }
+    S.pause_refs++;             /* the headphones quiet while it listens */
+    S.pause_want = true;
+    S.mic_done = false;
+    S.mic_req = true;
+    if (S.a2dp_req) {
+        /* Another command before the return to A2DP: stay in HFP for it,
+         * and go back after this one instead. */
+        S.a2dp_req = false;
+        S.mic_switched = true;
+    }
+    pthread_cond_signal(&S.cond);
+
+    clock_gettime(CLOCK_REALTIME, &ts);
+    ts.tv_sec += MIC_WAIT_S;
+    while (!S.mic_done) {
+        if (pthread_cond_timedwait(&S.mic_cond, &S.lock, &ts) == ETIMEDOUT) {
+            break;
+        }
+    }
+    ok = S.mic_done && S.mic_src[0] != '\0';
+    if (ok) {
+        snprintf(src, src_sz, "%s", S.mic_src);
+    }
+    pthread_mutex_unlock(&S.lock);
+
+    if (!ok) {
+        bt_audio_playback_end();        /* the pause taken above */
+    }
+    return ok;
+}
+
+void bt_audio_mic_end(void)
+{
+    bt_audio_playback_end();
+    if (!S.thread_valid) {
+        return;
+    }
+    pthread_mutex_lock(&S.lock);
+    if (S.mic_switched && !S.ptt_want && !S.ptt_on) {
+        S.mic_switched = false;
+        S.a2dp_req = true;
+        S.a2dp_at = now_s() + A2DP_AFTER_S;     /* the answer first */
         pthread_cond_signal(&S.cond);
     }
     pthread_mutex_unlock(&S.lock);
