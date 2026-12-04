@@ -33,15 +33,22 @@
 extern "C" {
 #endif
 
+/* The mode a spot was heard in. */
+typedef enum {
+    WSPR_SPOT_WSPR  = 0,    /* WSPR-2 */
+    WSPR_SPOT_FST4W = 1,    /* FST4W-120 (fst4w_decode.c), same slot */
+} wspr_spot_mode_t;
+
 /* One decoded WSPR spot. */
 typedef struct {
     char  callsign[16];  /* type 2: with a prefix or suffix (PJ4/K1ABC) */
     char  locator[8];    /* "" for type 2 */
-    int   power_dbm;
+    int   power_dbm;     /* -1: none (FST4W type 3) */
     float snr_db;        /* in the 2500 Hz reference band  */
     float freq_hz;       /* audio frequency of the signal  */
     float dt_s;          /* start relative to 1 s into the slot (DT) */
     int   errors;        /* bit mismatches, lower is better */
+    uint8_t mode;        /* wspr_spot_mode_t */
 } wspr_spot_t;
 
 typedef struct wspr_worker_s wspr_worker_t;

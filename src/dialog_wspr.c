@@ -92,7 +92,8 @@
  * - 2200 m (136.0 kHz, WSPR 137.4-137.6 kHz) and 630 m (474.2 kHz, WSPR
  *   475.6-475.8 kHz): the radio transmits from 160 m up, and its 160 m
  *   low-pass filter would let the harmonics of a 630 m signal into the
- *   AM broadcast band. Most LF/MF beacons now send FST4W, not WSPR.
+ *   AM broadcast band. Most LF/MF beacons now send FST4W, which the
+ *   window decodes too (fst4w_decode.c).
  * - 8 m (40.680 MHz, WSPR 40.6814-40.6816 MHz, where the European 8 m
  *   beacons are heard): not an amateur band in most countries, Poland
  *   included, and the radio has no 8 m transmit range.
@@ -402,14 +403,22 @@ static void on_spot(const wspr_spot_t *spot, void *ctx)
      * SNR and distance are drawn separately by table_view, right
      * aligned, so they must not be repeated in the text.
      */
+    /* FST4W spots (fst4w_decode.c) end in "F"; type 3 has no power */
+    char pwr[8];
+    const char *f4 = spot->mode == WSPR_SPOT_FST4W ? " F" : "";
+
+    if (spot->power_dbm >= 0)
+        snprintf(pwr, sizeof(pwr), "%2d", spot->power_dbm);
+    else
+        snprintf(pwr, sizeof(pwr), "--");
     if (compact) {
-        snprintf(cd.text, sizeof(cd.text), "%s  %-6s %-4s %2d dBm  %.1f Hz",
-                 when, spot->callsign, spot->locator, spot->power_dbm,
-                 (double)spot->freq_hz);
+        snprintf(cd.text, sizeof(cd.text), "%s  %-6s %-4s %s dBm  %.1f Hz%s",
+                 when, spot->callsign, spot->locator, pwr,
+                 (double)spot->freq_hz, f4);
     } else {
         /* Large: the audio offset does not fit before the distance. */
-        snprintf(cd.text, sizeof(cd.text), "%s %-6s %-4s %2d dBm",
-                 when, spot->callsign, spot->locator, spot->power_dbm);
+        snprintf(cd.text, sizeof(cd.text), "%s %-6s %-4s %s dBm%s",
+                 when, spot->callsign, spot->locator, pwr, f4);
     }
 
     cd.meta.local_snr = (int16_t)lroundf(spot->snr_db);
