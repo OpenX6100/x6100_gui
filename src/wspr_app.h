@@ -83,6 +83,10 @@ void wspr_app_put_audio_samples(size_t n, float *samples);
 /* The USB dial frequency the window put the radio on. */
 void wspr_app_set_dial(uint32_t hz);
 
+/* A receive-only band (2200 m, 630 m, 8 m in the window's list): the
+ * engine never keys there, whatever the TX setting. Set with the dial. */
+void wspr_app_set_rx_only(bool rx_only);
+
 /* Audio frequency of our transmission (the middle of its four tones),
  * WSPR_APP_TX_MIN to WSPR_APP_TX_MAX: the 6 Hz signal stays inside the
  * 1400-1600 Hz window. */
@@ -124,8 +128,9 @@ bool wspr_app_is_transmitting(void);
 
 /*
  * Why transmission is currently not possible, or NULL when it is.
- * Returns a short reason for display: no callsign, no locator, the
- * clock is not synchronised, or the radio is busy elsewhere.
+ * Returns a short reason for display: a receive-only band, no callsign,
+ * no locator, the clock is not synchronised, or the radio is busy
+ * elsewhere.
  */
 const char *wspr_app_tx_blocked_reason(void);
 

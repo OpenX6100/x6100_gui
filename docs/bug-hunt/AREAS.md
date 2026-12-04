@@ -695,6 +695,22 @@ src/js8/datafile.hpp
 src/js8/strutil.hpp
 ```
 
+### A33 · FST4W receive
+FST4W-120 in the WSPR window: WSJT-X's FST4 decoder ported to C (the
+candidate search, sync, bit metrics, the (240,74) LDPC code with its
+ordered-statistics decoder, the 50-bit messages), run on a thread of its
+own on a copy of the WSPR worker's baseband. (A32 is OpenVoiceCommand's.)
+**Look hard at:** the thread's start, stop and hand-over of spots in
+wspr_worker.c; the decode's deadline (its spots must land in their own
+slot); array bounds in the bit metrics and the OSD.
+
+```files
+src/fst4w_decode.c
+src/fst4w_decode.h
+src/fst4w_ldpc.c
+src/fst4w_ldpc.h
+```
+
 ## Not hunted
 
 Code by others that we only use (bugs there go to its authors), the
