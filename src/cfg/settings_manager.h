@@ -311,14 +311,16 @@ class SettingsManager {
         StorageType::GLOBAL, pending_writes_, &global_params_};
     Parameter<int32_t> p_voice_msg_period{"voice_msg_period", 10, {},
         StorageType::GLOBAL, pending_writes_, {}, &global_params_};
-    /* Spoken commands: 0 built-in microphone, 1 hand microphone (the
-     * default: the command key is on it, HMic F2) */
-    Parameter<int32_t> p_voice_cmd_mic{"voice_cmd_mic", 1, 0, 1,
+    /* Spoken commands: the built-in or the hand microphone (the default:
+     * the command key is on it, HMic F2) */
+    Parameter<int32_t> p_voice_cmd_mic{"voice_cmd_mic", VOICE_CMD_MIC_HAND,
+        VOICE_CMD_MIC_BUILTIN, VOICE_CMD_MIC_HAND,
         StorageType::GLOBAL, pending_writes_, &global_params_};
-    /* When the recogniser loads (about 68 MB, 4 s): 0 at the first press of
+    /* When the recogniser loads (about 68 MB, 4 s): at the first press of
      * the command key (the default: nothing for radios that never use it),
-     * 1 when the radio starts, so the first command needs no wait. */
-    Parameter<int32_t> p_voice_cmd_load{"voice_cmd_load", 0, 0, 1,
+     * or when the radio starts, so the first command needs no wait. */
+    Parameter<int32_t> p_voice_cmd_load{"voice_cmd_load", VOICE_CMD_LOAD_AT_KEY,
+        VOICE_CMD_LOAD_AT_KEY, VOICE_CMD_LOAD_AT_START,
         StorageType::GLOBAL, pending_writes_, &global_params_};
 
     // Audio play/record gain (REAL in the DB, no scaling: matches legacy)

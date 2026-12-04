@@ -113,3 +113,15 @@ typedef enum {
     VOICE_LCD,
     VOICE_ALWAYS
 } voice_mode_t;
+
+/* OpenVoiceCommand: the microphone that hears a command (voice_cmd_mic) */
+typedef enum {
+    VOICE_CMD_MIC_BUILTIN = 0,
+    VOICE_CMD_MIC_HAND,
+} voice_cmd_mic_t;
+
+/* OpenVoiceCommand: when the recogniser loads (voice_cmd_load) */
+typedef enum {
+    VOICE_CMD_LOAD_AT_KEY = 0,      /* the first press of the command key */
+    VOICE_CMD_LOAD_AT_START,        /* when the radio starts */
+} voice_cmd_load_t;

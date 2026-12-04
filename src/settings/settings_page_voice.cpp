@@ -170,6 +170,7 @@ static void help_lines(SettingsPage &page, lv_obj_t *box, const char *text) {
 static void make_voice_cmd(SettingsPage &page) {
     ovc_label(page, "OpenVoiceCommand mic");
 
+    /* in the order of voice_cmd_mic_t */
     lv_obj_t *obj = page.dropdown_int(page.grid, *cfg.voice.cmd_mic(), " Built-in \n Hand ",
                                       "Open Voice Command microphone");
 
@@ -183,6 +184,7 @@ static void make_voice_cmd(SettingsPage &page) {
      * then); At start: when the radio starts. */
     ovc_label(page, "OpenVoiceCommand load");
 
+    /* in the order of voice_cmd_load_t */
     obj = page.dropdown_int(page.grid, *cfg.voice.cmd_load(), " At key \n At start ",
                             "Open Voice Command loading");
 

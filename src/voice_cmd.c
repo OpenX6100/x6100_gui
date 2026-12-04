@@ -1336,7 +1336,7 @@ static void mic_open(void)
             return;
         }
     }
-    if (param_i_get(cfg.voice.cmd_mic()) == 1) {
+    if (param_i_get(cfg.voice.cmd_mic()) == VOICE_CMD_MIC_HAND) {
         audio_set_play_mode(AUDIO_PLAY_VOICE_REC);      /* hand microphone */
     } else {
         int gain = param_i_get(cfg.imic());
@@ -1350,7 +1350,7 @@ static void mic_open(void)
     }
     atomic_store(&audio_on, true);
     dsp_audio_set_active(audio_sub, true);
-    radio_hold_speaker(true);           /* what it plays would reach the microphone */
+    radio_mute_speaker_for_command(true);   /* what it plays would reach the microphone */
 }
 
 static void mic_close(void)
@@ -1365,7 +1365,7 @@ static void mic_close(void)
     }
     dsp_audio_set_active(audio_sub, false);
     audio_set_play_mode(AUDIO_PLAY_OFF);                /* both mics as set */
-    radio_hold_speaker(false);
+    radio_mute_speaker_for_command(false);
 }
 
 /* ---- listening ------------------------------------------------------------ */
@@ -1794,7 +1794,7 @@ void voice_cmd_init(void)
     lv_msg_subscribe(MSG_DIALOG_START, on_dialog_msg, NULL);
     lv_msg_subscribe(MSG_DIALOG_STOP, on_dialog_msg, NULL);
     /* By default the recogniser waits for the first press of the key. */
-    if (param_i_get(cfg.voice.cmd_load()) == 1 && key_has_action() && find_vosk(&v)) {
+    if (param_i_get(cfg.voice.cmd_load()) == VOICE_CMD_LOAD_AT_START && key_has_action() && find_vosk(&v)) {
         start_helper();
     }
 }
