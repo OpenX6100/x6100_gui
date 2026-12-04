@@ -296,12 +296,15 @@ static buttons_page_t btn_page_3 = {
     {&button_page_3, &button_cq_mod, &button_time_sync, &button_psk, &button_freq_list}
 };
 
+static bool back_cb(void);
+
 static dialog_t dialog = {
     .run = false,
     .construct_cb = construct_cb,
     .destruct_cb = destruct_cb,
     .rotary_cb = rotary_cb,
     .key_cb = key_cb,
+    .back_cb = back_cb,
 };
 
 dialog_t *dialog_ft8 = &dialog;
@@ -1012,6 +1015,14 @@ static void show_map_cb(struct button_data_t *btn_data) {
     if (map_view_show(dialog.obj, table, !map_view_shown(), &actions) && map_view_shown())
         msg_update_text_fmt("Map: turn MFK to pick a station, press to call it. Hold: Auto/Close-in/World");
     buttons_refresh(btn_data);
+}
+
+/* "back" (OpenVoiceCommand) on the map: the list again, as Show: List;
+ * ESC there would close the window. */
+static bool back_cb(void) {
+    if (!map_view_shown() || disable_buttons) return false;
+    show_map_cb(&button_show_map);
+    return true;
 }
 
 /* Held: the map's view, Auto -> Close-in -> World. */

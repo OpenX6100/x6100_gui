@@ -126,6 +126,10 @@ bool dialog_vm_toggle(void) {
     return dialog_is_running() && current_dialog->vm_toggle_cb && current_dialog->vm_toggle_cb();
 }
 
+bool dialog_back(void) {
+    return dialog_is_running() && current_dialog->back_cb && current_dialog->back_cb();
+}
+
 
 static bool dialog_is_running() {
     return (current_dialog != NULL) && current_dialog->run;

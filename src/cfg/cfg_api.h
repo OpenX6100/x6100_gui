@@ -167,6 +167,10 @@ void cfg_band_load_next(bool up);
 // Copy active VFO (freq, mode, agc, att, pre) to inactive VFO.
 void cfg_band_vfo_copy(void);
 
+// Load the band that contains freq (Hz), with its saved VFO settings.
+// Returns false when no band contains it.
+bool cfg_band_load_by_freq(uint32_t freq);
+
 // --- Step cycling ---
 // Cycle freq_step through [10, 100, 500, 1000, 5000] Hz. Returns new step.
 int32_t cfg_mode_change_freq_step(bool up);
@@ -229,6 +233,8 @@ typedef struct {
     ParamInt *(*pitch)(void); /* p_voice_pitch */
     ParamInt *(*volume)(void); /* p_voice_volume */
     ParamInt *(*msg_period)(void); /* p_voice_msg_period */
+    ParamInt *(*cmd_mic)(void); /* p_voice_cmd_mic */
+    ParamInt *(*cmd_load)(void); /* p_voice_cmd_load */
 } cfg_voice_refs_t;
 
 typedef struct {

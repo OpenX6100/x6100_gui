@@ -222,12 +222,15 @@ static buttons_page_t btn_page_3 = {
     {&button_page_3, &button_net, NULL, NULL, NULL}
 };
 
+static bool back_cb(void);
+
 static dialog_t dialog = {
     .run = false,
     .construct_cb = construct_cb,
     .destruct_cb = destruct_cb,
     .rotary_cb = rotary_cb,
     .key_cb = key_cb,
+    .back_cb = back_cb,
 };
 
 dialog_t *dialog_wspr = &dialog;
@@ -583,6 +586,16 @@ static void show_map_cb(button_data_t *b)
         wspr_map_shown())
         msg_update_text_fmt("Map: turn MFK to pick a station. Hold: Auto/Close-in/World");
     buttons_refresh(b);
+}
+
+/* "back" (OpenVoiceCommand) on the map: the list again, as Show: List;
+ * ESC there would close the window. */
+static bool back_cb(void)
+{
+    if (!wspr_map_shown())
+        return false;
+    show_map_cb(&button_show_map);
+    return true;
 }
 
 /* ---- WSPRnet (wspr_net.c) -------------------------------------------- */
