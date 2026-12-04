@@ -45,6 +45,8 @@
 #include "wspr_demod.h"
 #include "wspr_map.h"
 #include "wspr_net.h"
+#include "band_plan.h"
+#include "itu_region.h"
 
 #include <ctype.h>
 #include <math.h>
@@ -77,31 +79,59 @@
  * window sits 1400 to 1600 Hz above each one. 80 m is the Region 1
  * value, which replaced the older 3592.6 kHz.
  *
+ * 60 m differs by region: 5287.2 kHz is the old US one, and its WSPR
+ * window (5288.6-5288.8 kHz) is outside the 60 m band of Region 1
+ * (5351.5-5366.5 kHz, WRC-15), where WSPR moved to 5364.7 kHz. The
+ * station's region is Settings > Band plan, or with Auto the region of
+ * the locator in the QTH Grid app (band_plan_region(), itu_region.c).
+ *
  * 2 m is omitted deliberately: the radio does not reach it, and an
  * entry that cannot be tuned would only be a trap in the band list.
+ *
+ * Receive only (rx_only, wspr_app.c refuses to key there):
+ * - 2200 m (136.0 kHz, WSPR 137.4-137.6 kHz) and 630 m (474.2 kHz, WSPR
+ *   475.6-475.8 kHz): the radio transmits from 160 m up, and its 160 m
+ *   low-pass filter would let the harmonics of a 630 m signal into the
+ *   AM broadcast band. Most LF/MF beacons now send FST4W, not WSPR.
+ * - 8 m (40.680 MHz, WSPR 40.6814-40.6816 MHz, where the European 8 m
+ *   beacons are heard): not an amateur band in most countries, Poland
+ *   included, and the radio has no 8 m transmit range.
+ * The receiver is specified for 0.5-30 and 50-54 MHz, so how well it
+ * hears these depends on the radio and the antenna.
  */
 typedef struct {
     const char *label;
-    uint32_t    dial_hz;
+    uint32_t    dial[3];        /* Regions 1, 2, 3; 0: Region 1's */
+    bool        rx_only;        /* never transmit here */
 } wspr_band_t;
 
 static const wspr_band_t wspr_bands[] = {
-    {"160m",   1836600},
-    {"80m",    3568600},
-    {"60m",    5287200},
-    {"40m",    7038600},
-    {"30m",   10138700},
-    {"20m",   14095600},
-    {"17m",   18104600},
-    {"15m",   21094600},
-    {"12m",   24924600},
-    {"10m",   28124600},
-    {"6m",    50293000},
+    {"2200m",   {136000},   true},
+    {"630m",    {474200},   true},
+    {"160m",    {1836600}},
+    {"80m",     {3568600}},
+    {"60m",     {5364700, 5287200, 5364700}},
+    {"40m",     {7038600}},
+    {"30m",     {10138700}},
+    {"20m",     {14095600}},
+    {"17m",     {18104600}},
+    {"15m",     {21094600}},
+    {"12m",     {24924600}},
+    {"10m",     {28124600}},
+    {"8m",      {40680000}, true},
+    {"6m",      {50293000}},
 };
 
 #define WSPR_BAND_CNT ((int)(sizeof(wspr_bands) / sizeof(wspr_bands[0])))
 
 static int cur_band = -1;
+static int region = 1;          /* the station's, read by band_dial() */
+
+/* The band's dial for the station's region. */
+static uint32_t band_dial(int idx)
+{
+    return itu_region_pick(wspr_bands[idx].dial, region);
+}
 
 /* ------------------------------------------------------------------ */
 
@@ -241,7 +271,7 @@ static int band_nearest(uint32_t freq)
     int i;
 
     for (i = 0; i < WSPR_BAND_CNT; i++) {
-        int64_t d = (int64_t)freq - (int64_t)wspr_bands[i].dial_hz;
+        int64_t d = (int64_t)freq - (int64_t)band_dial(i);
 
         if (d < 0)
             d = -d;
@@ -274,12 +304,20 @@ static void load_band(int8_t dir)
     cur_band = idx;
 
     /* Frequency first, then mode - the order cfg_digital_load() uses. */
-    cparam_i_set(cfg.cur.fg_freq(), (int32_t)wspr_bands[idx].dial_hz);
+    cparam_i_set(cfg.cur.fg_freq(), (int32_t)band_dial(idx));
     cparam_i_set(cfg.cur.mode(), x6100_mode_usb_dig);
 
-    msg_update_text_fmt("WSPR %s  %u.%03u MHz", wspr_bands[idx].label,
-                        (unsigned)(wspr_bands[idx].dial_hz / 1000000u),
-                        (unsigned)((wspr_bands[idx].dial_hz / 1000u) % 1000u));
+    if (band_dial(idx) < 1000000u) {
+        msg_update_text_fmt("WSPR %s  %u.%u kHz%s", wspr_bands[idx].label,
+                            (unsigned)(band_dial(idx) / 1000u),
+                            (unsigned)((band_dial(idx) / 100u) % 10u),
+                            wspr_bands[idx].rx_only ? ", receive only" : "");
+    } else {
+        msg_update_text_fmt("WSPR %s  %u.%03u MHz%s", wspr_bands[idx].label,
+                            (unsigned)(band_dial(idx) / 1000000u),
+                            (unsigned)((band_dial(idx) / 1000u) % 1000u),
+                            wspr_bands[idx].rx_only ? ", receive only" : "");
+    }
 }
 
 static void clean_screen(void)
@@ -303,7 +341,8 @@ static void change_band(int8_t dir)
      * the old band's. Then the new band and its dial for WSPRnet. */
     wspr_app_set_active(false);
     load_band(dir);
-    wspr_app_set_dial(wspr_bands[cur_band].dial_hz);
+    wspr_app_set_rx_only(wspr_bands[cur_band].rx_only);
+    wspr_app_set_dial(band_dial(cur_band));
     wspr_app_set_active(true);  /* a new chain: the baseband was the old band's */
     clean_screen();
     buttons_refresh(&button_status);
@@ -501,6 +540,9 @@ static void tx_press_cb(button_data_t *b)
     if (next == 0) {
         wspr_app_stop_tx();     /* off means off, not after this one */
         msg_update_text_fmt("WSPR transmit disabled");
+    } else if (cur_band >= 0 && wspr_bands[cur_band].rx_only) {
+        /* kept, for the next band that transmits; here it never keys */
+        msg_update_text_fmt("WSPR %s is receive only", wspr_bands[cur_band].label);
     } else if (next == 1) {
         msg_update_text_fmt("WSPR TX every slot - test only");
     } else {
@@ -603,7 +645,7 @@ static void fetch_heard(void)
     param_t_get_into(cfg.callsign(), call, sizeof(call));
     for (i = 0; call[i]; i++)
         call[i] = (char)toupper((unsigned char)call[i]);
-    wspr_net_fetch_heard(call, wspr_bands[cur_band].dial_hz);
+    wspr_net_fetch_heard(call, band_dial(cur_band));
 }
 
 static void heard_timer_cb(lv_timer_t *t)
@@ -768,6 +810,7 @@ static void dsp_held_cb(Subject *subj, void *user_data) {
 static void construct_cb(lv_obj_t *parent)
 {
     dialog.obj = dialog_init(parent);
+    region = band_plan_region();    /* once here, not on every band_dial() */
 
     /* The window covers the main screen entirely, so the spectrum and
      * waterfall behind it would be computed for nothing. */
@@ -895,7 +938,8 @@ static void construct_cb(lv_obj_t *parent)
 
     wspr_app_init();
     wspr_app_set_ui_cb(&ui_cb);
-    wspr_app_set_dial(wspr_bands[cur_band].dial_hz);
+    wspr_app_set_rx_only(wspr_bands[cur_band].rx_only);
+    wspr_app_set_dial(band_dial(cur_band));
     wspr_app_set_active(true);
 
     /* Spots of the last session that were still on their way when it
