@@ -82,6 +82,7 @@
 #include "diag_log.h"
 #include "band_bar.h"
 #include "band_plan.h"
+#include "voice_cmd.h"
 
 #include <unistd.h>
 #include <stdint.h>
@@ -343,6 +344,10 @@ void main_screen_action(press_action_t action) {
             b = !b;
             param_i_set(cfg.dsp.nr(), b);
             msg_update_text_fmt("#FFFFFF NR: %s", b ? "On" : "Off");
+            break;
+
+        case ACTION_VOICE_CMD:
+            voice_cmd_action();
             break;
 
         case ACTION_NB_TOGGLE:
