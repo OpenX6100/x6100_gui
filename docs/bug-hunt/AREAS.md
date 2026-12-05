@@ -695,11 +695,28 @@ src/js8/datafile.hpp
 src/js8/strutil.hpp
 ```
 
+### A32 · OpenVoiceCommand: voice commands
+The GUI side of OpenVoiceCommand: the key that listens, the microphone
+or headset capture, starting and talking to the recogniser `ovcd` (a
+program of its own, not in this repository), the actions its words
+lead to, the spoken answers, and the help Settings > Voice shows.
+**Look hard at:** no command may leave the radio transmitting; `ovcd`
+missing, slow or crashing must not hang the GUI; the headset goes back
+to A2DP after a command.
+
+```files
+src/voice_cmd.c
+src/voice_cmd.h
+src/voice_ctrl.cpp
+src/voice_help.c
+src/voice_help.h
+```
+
 ### A33 · FST4W receive
 FST4W-120 in the WSPR window: WSJT-X's FST4 decoder ported to C (the
 candidate search, sync, bit metrics, the (240,74) LDPC code with its
 ordered-statistics decoder, the 50-bit messages), run on a thread of its
-own on a copy of the WSPR worker's baseband. (A32 is OpenVoiceCommand's.)
+own on a copy of the WSPR worker's baseband.
 **Look hard at:** the thread's start, stop and hand-over of spots in
 wspr_worker.c; the decode's deadline (its spots must land in their own
 slot); array bounds in the bit metrics and the OSD.

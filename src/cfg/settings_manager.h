@@ -311,6 +311,17 @@ class SettingsManager {
         StorageType::GLOBAL, pending_writes_, &global_params_};
     Parameter<int32_t> p_voice_msg_period{"voice_msg_period", 10, {},
         StorageType::GLOBAL, pending_writes_, {}, &global_params_};
+    /* Spoken commands: the built-in or the hand microphone (the default:
+     * the command key is on it, HMic F2) */
+    Parameter<int32_t> p_voice_cmd_mic{"voice_cmd_mic", VOICE_CMD_MIC_HAND,
+        VOICE_CMD_MIC_BUILTIN, VOICE_CMD_MIC_HAND,
+        StorageType::GLOBAL, pending_writes_, &global_params_};
+    /* When the recogniser loads (about 68 MB, 4 s): at the first press of
+     * the command key (the default: nothing for radios that never use it),
+     * or when the radio starts, so the first command needs no wait. */
+    Parameter<int32_t> p_voice_cmd_load{"voice_cmd_load", VOICE_CMD_LOAD_AT_KEY,
+        VOICE_CMD_LOAD_AT_KEY, VOICE_CMD_LOAD_AT_START,
+        StorageType::GLOBAL, pending_writes_, &global_params_};
 
     // Audio play/record gain (REAL in the DB, no scaling: matches legacy)
     Parameter<float> p_play_gain_db{"play_gain_db_f", 0.0f, {},
@@ -445,7 +456,9 @@ class SettingsManager {
         StorageType::GLOBAL, pending_writes_, {}, &global_params_};
     Parameter<int32_t> p_press_f1{"press_f1", ACTION_STEP_UP, {},
         StorageType::GLOBAL, pending_writes_, {}, &global_params_};
-    Parameter<int32_t> p_press_f2{"press_f2", ACTION_NONE, {},
+    /* HMic F2 press: spoken commands (voice_cmd.c); a message says so
+     * when the recogniser is not installed */
+    Parameter<int32_t> p_press_f2{"press_f2", ACTION_VOICE_CMD, {},
         StorageType::GLOBAL, pending_writes_, {}, &global_params_};
     Parameter<int32_t> p_long_f1{"long_f1", ACTION_STEP_DOWN, {},
         StorageType::GLOBAL, pending_writes_, {}, &global_params_};

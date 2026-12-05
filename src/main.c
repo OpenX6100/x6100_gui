@@ -36,6 +36,7 @@
 #include "cat/cat.h"
 #include "cat/lan/cat_lan.h"
 #include "rtty.h"
+#include "voice_cmd.h"
 #include "display.h"
 #include "events.h"
 #include "gps.h"
@@ -166,6 +167,7 @@ int main(void) {
 
     cw_init();
     rtty_init();
+    voice_cmd_init();
     wifi_power_setup();
     display_init();
     cat_init(&app_ports);

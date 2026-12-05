@@ -70,6 +70,8 @@ target_sources(${PROJECT_NAME} PUBLIC
     dialog_navtex.c navtex/decoder.c navtex/sitorb.c navtex/bulletin.c
     # SSTV
     dialog_sstv.c sstv_resources.c sstv/decoder.c sstv/encoder.c sstv/autodetect.c sstv/vis.c sstv/linesync.c sstv/preview.c sstv/sstv_denoise.c sstv/sstv_dnn.c sstv/syncgrid.c
+    # OpenVoiceCommand: the recogniser, ovcd, is a package of its own
+    voice_cmd.c voice_ctrl.cpp voice_help.c
 )
 
 add_subdirectory(fonts)
