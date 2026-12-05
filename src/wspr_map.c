@@ -72,7 +72,7 @@ void wspr_map_spot_cb(void *data) {
     station_t *s = station(spot->callsign);
     if (spot->locator[0]) snprintf(s->grid, sizeof(s->grid), "%s", spot->locator);
     s->snr       = (int)lroundf(spot->snr_db);
-    s->power_dbm = spot->power_dbm;
+    if (spot->power_dbm >= 0) s->power_dbm = spot->power_dbm;   /* FST4W type 3: none */
     s->heard_ms  = now_ms();
 }
 

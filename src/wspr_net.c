@@ -367,6 +367,7 @@ void wspr_net_spot(const wspr_spot_t *spot, const wspr_net_station_t *me) {
     save_spot(date, hhmm, spot, tqrg);
 
     if (!wspr_net_enabled() || !me_ok(me)) return;
+    if (spot->power_dbm < 0) return;    /* FST4W type 3 carries no power */
 
     /* Type 3: "<K1ABC>" goes up as K1ABC, as WSJT-X sends it; "<...>"
      * (a hash no call heard here names) not at all. */
@@ -383,9 +384,11 @@ void wspr_net_spot(const wspr_spot_t *spot, const wspr_net_station_t *me) {
     url_enc(tcall, sizeof(tcall), call);
     snprintf(body, sizeof(body),
              "function=wspr&rcall=%s&rgrid=%s&rqrg=%.6f&date=%s&time=%s&sig=%d&dt=%.1f"
-             "&drift=0&tqrg=%.6f&tcall=%s&tgrid=%s&dbm=%d&version=" VERSION_TAG "&mode=2",
+             "&drift=0&tqrg=%.6f&tcall=%s&tgrid=%s&dbm=%d&version=" VERSION_TAG "&mode=%d",
              rcall, me->grid, rqrg, date, hhmm, (int)lroundf(spot->snr_db), (double)spot->dt_s, tqrg,
-             tcall, spot->locator, spot->power_dbm);
+             tcall, spot->locator, spot->power_dbm,
+             /* WSJT-X's codes (WSPRNet::encode_mode): 2 WSPR-2, 3 FST4W-120 */
+             spot->mode == WSPR_SPOT_FST4W ? 3 : 2);
 
     pthread_mutex_lock(&mux);
     enqueue(body);
