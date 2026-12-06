@@ -772,6 +772,8 @@ static button_data_t  btn_hold      = {.type = BTN_TEXT_FN, .label_fn = hold_lab
 /* Slot 4 is free: Freq is a Settings line now (Frequencies: ...). */
 static buttons_page_t page_6        = {{&btn_p6, &btn_alerts, &btn_speed, &btn_hold, NULL}};
 
+static bool back_cb(void);
+
 static dialog_t dialog = {
     .run          = false,
     .construct_cb = construct_cb,
@@ -779,6 +781,7 @@ static dialog_t dialog = {
     .key_cb       = key_cb,
     .rotary_cb    = rotary_cb,
     .btn_page     = &page_1,
+    .back_cb      = back_cb,
 };
 
 dialog_t *dialog_js8 = &dialog;
@@ -5445,6 +5448,14 @@ static void hold_cb(button_data_t *btn) {
     param_i_set(cfg.js8.hold_offset(), !param_i_get(cfg.js8.hold_offset()));
     buttons_refresh(btn);
     msg_update_text_fmt(param_i_get(cfg.js8.hold_offset()) ? "Replies stay on your offset" : "Replies move to their offset");
+}
+
+/* "back" (OpenVoiceCommand) on the map: the messages again, as the Show
+ * key's next press; ESC there would close the window. */
+static bool back_cb(void) {
+    if (!view_map) return false;
+    stations_cb(&btn_stations);
+    return true;
 }
 
 static const char *stations_label_getter(void) {

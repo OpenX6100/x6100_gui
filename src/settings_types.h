@@ -33,6 +33,9 @@ typedef enum {
     ACTION_PRE_TOGGLE = 10,
     ACTION_ATT_TOGGLE = 11,
 
+    /* Saved on the card too: a fixed value, clear of the list above. */
+    ACTION_VOICE_CMD = 50,
+
     /* The ACTION_APP_* values are saved on the card (long-press keys), so
      * each is written out and never reused or changed; a new app takes
      * the next free number. 109 WeFax, 110 NavTex, 111 SSTV (Murus),
@@ -113,3 +116,15 @@ typedef enum {
     VOICE_LCD,
     VOICE_ALWAYS
 } voice_mode_t;
+
+/* OpenVoiceCommand: the microphone that hears a command (voice_cmd_mic) */
+typedef enum {
+    VOICE_CMD_MIC_BUILTIN = 0,
+    VOICE_CMD_MIC_HAND,
+} voice_cmd_mic_t;
+
+/* OpenVoiceCommand: when the recogniser loads (voice_cmd_load) */
+typedef enum {
+    VOICE_CMD_LOAD_AT_KEY = 0,      /* the first press of the command key */
+    VOICE_CMD_LOAD_AT_START,        /* when the radio starts */
+} voice_cmd_load_t;

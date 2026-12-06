@@ -201,6 +201,19 @@ void cfg_band_load_next(bool up) {
     }
 }
 
+bool cfg_band_load_by_freq(uint32_t freq) {
+    BandInfoLoadResult result = BandsTable::get_by_freq(freq);
+
+    if (result.rc != SUCCESS || result.value.id < 0 ||
+        freq < result.value.start_freq || freq > result.value.stop_freq) {
+        return false;
+    }
+    if (result.value.id != cfg_sm.current_band_id()) {
+        cfg_sm.p_band_id.set(result.value.id);
+    }
+    return true;
+}
+
 void cfg_band_vfo_copy(void) {
     cfg_sm.cfg_band_vfo_copy();
 }
