@@ -628,6 +628,67 @@ TEST_CASE("C_CTL_PTT read returns RX state from stub", "[cat]") {
     }));
 }
 
+// ---- 0x7E, vendor commands -------------------------------------------------
+
+static std::vector<uint8_t> vendor_run(const std::vector<uint8_t> &payload) {
+    auto raw = ci_v_frame(0x7E, payload);
+    CivPacketView req(raw.data(), raw.size());
+    static uint8_t txBuf[256];
+    CivTxPacker packer(txBuf, 0xE0, LOCAL_ADDRESS);
+    return to_bytes(process_civ_message(req, packer));
+}
+
+static std::vector<uint8_t> vendor_answer(const std::vector<uint8_t> &data) {
+    std::vector<uint8_t> v = {0xFE, 0xFE, 0xE0, LOCAL_ADDRESS, 0x7E};
+    v.insert(v.end(), data.begin(), data.end());
+    v.push_back(0xFD);
+    return v;
+}
+
+static const std::vector<uint8_t> VENDOR_OK = {0xFE, 0xFE, 0xE0, LOCAL_ADDRESS, CODE_OK, 0xFD};
+static const std::vector<uint8_t> VENDOR_NG = {0xFE, 0xFE, 0xE0, LOCAL_ADDRESS, CODE_NG, 0xFD};
+
+TEST_CASE("7E without a subcommand, or an unknown one, is NG", "[cat]") {
+    TestDbGuard db;
+    SettingsManager mgr;
+    init_band_5(db, mgr);
+    cfg_set_instance(&mgr);
+
+    REQUIRE(vendor_run({}) == VENDOR_NG);
+    REQUIRE(vendor_run({0x7F}) == VENDOR_NG);
+}
+
+TEST_CASE("7E 01 sets and reads the RX filter edges in USB", "[cat]") {
+    TestDbGuard db;
+    SettingsManager mgr;
+    init_band_5(db, mgr);
+    cfg_set_instance(&mgr);
+    mgr.cp_cur_mode.set(x6100_mode_usb);
+
+    REQUIRE(vendor_run({0x01, 0x01, 0x00, 0x25, 0x00}) == VENDOR_OK);
+    REQUIRE(vendor_run({0x01}) == vendor_answer({0x01, 0x01, 0x00, 0x25, 0x00}));
+
+    // low above the current high: no clipping on the way
+    REQUIRE(vendor_run({0x01, 0x26, 0x00, 0x30, 0x00}) == VENDOR_OK);
+    REQUIRE(vendor_run({0x01}) == vendor_answer({0x01, 0x26, 0x00, 0x30, 0x00}));
+}
+
+TEST_CASE("7E 01 with bad edges is NG and changes nothing", "[cat]") {
+    TestDbGuard db;
+    SettingsManager mgr;
+    init_band_5(db, mgr);
+    cfg_set_instance(&mgr);
+    mgr.cp_cur_mode.set(x6100_mode_usb);
+
+    REQUIRE(vendor_run({0x01, 0x01, 0x00, 0x25, 0x00}) == VENDOR_OK);
+    REQUIRE(vendor_run({0x01, 0x0A, 0x00, 0x25, 0x00}) == VENDOR_NG); // bad BCD
+    REQUIRE(vendor_run({0x01, 0x25, 0x00, 0x01, 0x00}) == VENDOR_NG); // low >= high
+    REQUIRE(vendor_run({0x01, 0x01, 0x00, 0x70, 0x00}) == VENDOR_NG); // high > 6000
+    REQUIRE(vendor_run({0x01, 0x01, 0x00, 0x25}) == VENDOR_NG);       // short
+    REQUIRE(vendor_run({0x01}) == vendor_answer({0x01, 0x01, 0x00, 0x25, 0x00}));
+}
+
+
 // ---- C_SEND_SEL_FREQ (0x25) ------------------------------------------------
 
 TEST_CASE("C_SEND_SEL_FREQ main/sub freq read", "[cat]") {
