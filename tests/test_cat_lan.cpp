@@ -10,6 +10,7 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstring>
@@ -30,14 +31,21 @@ namespace {
 
 // ---- fake radio ---------------------------------------------------------------
 
-std::atomic<int>  ptt_on{0};
+std::atomic<int>  ptt_on{0};      // keyings from the network: the modem
 std::atomic<int>  ptt_off{0};
+std::atomic<int>  mic_ptt_on{0};  // set_ptt(true): the radio's microphone
 std::atomic<int>  audio_sent{0};
 std::atomic<bool> radio_tx{false};  // the radio transmitting
 std::atomic<bool> tx_follows{false}; // keying the fake radio puts it in TX
 
 bool  fake_is_rx() { return !radio_tx; }
 void  fake_set_ptt(bool on) {
+    if (on) mic_ptt_on++; else ptt_off++;
+    if (tx_follows) radio_tx = on;
+}
+// 1C 00 01 from the network keys the modem (the client's audio), not the
+// radio's microphone
+void  fake_set_modem(bool on) {
     if (on) ptt_on++; else ptt_off++;
     if (tx_follows) radio_tx = on;
 }
@@ -57,7 +65,7 @@ void     fake_psd_set_active(uint32_t, bool) {}
 void     fake_psd_chunks(uint32_t, uint16_t) {}
 void     fake_psd_unsubscribe(uint32_t) {}
 
-const radio_port_t     radio_port = {&fake_is_rx, &fake_set_ptt, nullptr, nullptr, nullptr};
+const radio_port_t     radio_port = {&fake_is_rx, &fake_set_ptt, nullptr, &fake_set_modem, nullptr};
 const telemetry_port_t telemetry_port = {&fake_tx_info, &fake_s_meter};
 const audio_port_t     audio_port = {nullptr, &fake_create_player, &fake_player_send, nullptr,
                                      &fake_player_release, nullptr, nullptr, nullptr};
@@ -456,6 +464,44 @@ TEST_CASE("Network CAT: a PTT keyed from the network is released when the client
         radio_tx = false;
     }
 
+    tx_follows = false;
+    radio_tx   = false;
+    cat_lan_destruct();
+}
+
+TEST_CASE("Network CAT: 1C 00 01 from the network keys the modem, never the radio's microphone", "[cat][lan]") {
+    TestDbGuard     db;
+    SettingsManager mgr;
+    REQUIRE(store_save<int32_t>(StorageType::GLOBAL, 0, "band_id", 5) == SUCCESS);
+    mgr.init_load();
+    cfg_set_instance(&mgr);
+    civ_set_ports(&ports);
+    REQUIRE(cat_lan_init(&ports) == 0);
+    tx_follows = true;
+    radio_tx   = false;
+
+    Station st(0x600);
+    int mics = mic_ptt_on, keys = ptt_on;
+
+    st.civ.ptt_on_frame();
+    std::vector<uint8_t> ok = {0xFE, 0xFE, 0xE0, 0xA4, 0x1C, 0x00, 0xFB, 0xFD};
+    bool answered = false;
+    for (auto &p : st.civ.replies())
+        if (p.size() >= PING_SIZE + ok.size() && std::equal(ok.begin(), ok.end(), p.end() - ok.size()))
+            answered = true;
+    CHECK(answered);           // the same answer as before: 1C 00 FB
+    CHECK(ptt_on == keys + 1); // the modem
+    CHECK(mic_ptt_on == mics); // not the microphone
+    CHECK(radio_tx);
+
+    st.audio.audio_data();
+    st.civ.ptt_off_frame();
+    settle();
+    CHECK_FALSE(radio_tx);
+    CHECK(mic_ptt_on == mics);
+
+    st.ctrl.control(CONTROL, CTL_TYPE_CLOSE);
+    settle();
     tx_follows = false;
     radio_tx   = false;
     cat_lan_destruct();
