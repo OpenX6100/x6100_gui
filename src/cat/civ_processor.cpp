@@ -73,6 +73,7 @@ constexpr uint8_t S_VENDOR_FILTER = 0x01; /* RX filter edges in Hz */
 constexpr uint8_t S_VENDOR_DNF    = 0x02; /* notch: on, auto, centre, width */
 constexpr uint8_t S_VENDOR_STATION = 0x03; /* station identity, read only */
 constexpr uint8_t S_VENDOR_TXMETER = 0x04; /* TX power, SWR, ALC, read only */
+constexpr uint8_t S_VENDOR_BUSY   = 0x05; /* radio busy (an app is open), read only */
 
 constexpr uint8_t CODE_OK = 0xFB;
 constexpr uint8_t CODE_NG = 0xFA;
@@ -653,6 +654,21 @@ static std::string_view handle_vendor_txmeter(const CivPacketView &request, CivT
     return resp.set_command(C_VENDOR).set_subcommand(S_VENDOR_TXMETER).append_data(out, 7).get_packet();
 }
 
+// 7E 05: radio busy, read only:
+//   7E 05 -> 7E 05 BB      BB: 00 free (main screen), 01 an app is open
+// NG with any byte after 05. An app open on the radio holds mode, filter
+// and frequency, and a network client changing them fights it (WeFax open:
+// voice from the client went out in USB-D); the client can pause while the
+// radio is busy. The state comes from radio_busy.c (UI thread) through the
+// radio port; a port without is_busy reads free.
+static std::string_view handle_vendor_busy(const CivPacketView &request, CivTxPacker &resp) {
+    if (request.get_subcommand_data().size() != 0) {
+        return resp.set_ng().get_packet();
+    }
+    uint8_t bb = (g_ports->radio->is_busy && g_ports->radio->is_busy()) ? 1 : 0;
+    return resp.set_command(C_VENDOR).set_subcommand(S_VENDOR_BUSY).append_byte(bb).get_packet();
+}
+
 std::string_view handle_vendor_x7e(const CivPacketView &request, CivTxPacker &resp) {
     if (request.get_command_data().size() < 1) {
         return civ::detail::set_unsupported(request, resp);
@@ -662,6 +678,7 @@ std::string_view handle_vendor_x7e(const CivPacketView &request, CivTxPacker &re
         case S_VENDOR_DNF:     return handle_vendor_dnf(request, resp);
         case S_VENDOR_STATION: return handle_vendor_station(request, resp);
         case S_VENDOR_TXMETER: return handle_vendor_txmeter(request, resp);
+        case S_VENDOR_BUSY:    return handle_vendor_busy(request, resp);
         default:               return civ::detail::set_unsupported(request, resp);
     }
 }

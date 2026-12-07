@@ -36,6 +36,8 @@ void fake_tx_info_raw(float *pwr, float *swr, float *alc) {
 }
 bool    fake_is_rx() { return true; }
 void    fake_set_ptt(bool) {}
+bool    fake_busy = false;
+bool    fake_is_busy() { return fake_busy; }
 
 const radio_port_t test_radio_port = {
     .is_rx = &fake_is_rx,
@@ -43,6 +45,7 @@ const radio_port_t test_radio_port = {
     .set_freq = nullptr,
     .set_modem = nullptr,
     .set_pwr = nullptr,
+    .is_busy = &fake_is_busy,
 };
 
 const telemetry_port_t test_telemetry_port = {
@@ -790,6 +793,28 @@ TEST_CASE("7E 04 with data is NG (read only)", "[cat]") {
     cfg_set_instance(&mgr);
 
     REQUIRE(vendor_run({0x04, 0x00}) == VENDOR_NG);
+}
+
+TEST_CASE("7E 05 reads the radio busy state", "[cat]") {
+    TestDbGuard db;
+    SettingsManager mgr;
+    init_band_5(db, mgr);
+    cfg_set_instance(&mgr);
+
+    fake_busy = false;
+    REQUIRE(vendor_run({0x05}) == vendor_answer({0x05, 0x00}));
+    fake_busy = true;
+    REQUIRE(vendor_run({0x05}) == vendor_answer({0x05, 0x01}));
+    fake_busy = false;
+}
+
+TEST_CASE("7E 05 with data is NG (read only)", "[cat]") {
+    TestDbGuard db;
+    SettingsManager mgr;
+    init_band_5(db, mgr);
+    cfg_set_instance(&mgr);
+
+    REQUIRE(vendor_run({0x05, 0x00}) == VENDOR_NG);
 }
 
 

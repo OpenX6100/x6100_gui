@@ -114,6 +114,8 @@ with the GUI.
 
 ```files
 src/cat/
+src/radio_busy.c
+src/radio_busy.h
 ```
 
 ### A04 · DSP, audio, transmit audio and level
