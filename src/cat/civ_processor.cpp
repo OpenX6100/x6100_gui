@@ -72,6 +72,7 @@ constexpr uint8_t C_VENDOR        = 0x7e; /* OpenX6100 vendor commands, not Icom
 constexpr uint8_t S_VENDOR_FILTER = 0x01; /* RX filter edges in Hz */
 constexpr uint8_t S_VENDOR_DNF    = 0x02; /* notch: on, auto, centre, width */
 constexpr uint8_t S_VENDOR_STATION = 0x03; /* station identity, read only */
+constexpr uint8_t S_VENDOR_TXMETER = 0x04; /* TX power, SWR, ALC, read only */
 
 constexpr uint8_t CODE_OK = 0xFB;
 constexpr uint8_t CODE_NG = 0xFA;
@@ -621,6 +622,37 @@ static std::string_view handle_vendor_station(const CivPacketView &request, CivT
     return resp.set_command(C_VENDOR).set_subcommand(S_VENDOR_STATION).append_data(out, 1 + n).get_packet();
 }
 
+// 7E 04: TX meter, read only:
+//   7E 04 -> 7E 04 TX PP PP SS SS AA AA
+// TX: 01 in TX, 00 in RX; PP PP power in tenths of a watt, SS SS SWR in
+// hundredths, AA AA ALC in tenths as the radio shows it (10 - BASE value).
+// The last values from the BASE, not low-passed and the SWR not cut at 5;
+// kept after TX, zero before any. NG with any byte after 04. 15 11 answers
+// no data (and its uint8_t overflows above ~8 W) and 15 12 reads very high
+// at SWR 1.0; they are left as they are for the programs that use them.
+static uint16_t meter_bcd_val(float v, float scale, int max) {
+    long n = lroundf(v * scale);
+    if (n < 0) n = 0;
+    if (n > max) n = max;
+    return (uint16_t)n;
+}
+
+static std::string_view handle_vendor_txmeter(const CivPacketView &request, CivTxPacker &resp) {
+    if (request.get_subcommand_data().size() != 0) {
+        return resp.set_ng().get_packet();
+    }
+    float pwr = 0.0f, swr = 0.0f, alc = 0.0f;
+    if (g_ports->telemetry->tx_info_raw) {
+        g_ports->telemetry->tx_info_raw(&pwr, &swr, &alc);
+    }
+    uint8_t out[7];
+    out[0] = g_ports->radio->is_rx() ? 0 : 1;
+    to_bcd_be(out + 1, meter_bcd_val(pwr, 10.0f, 9999), 4);
+    to_bcd_be(out + 3, meter_bcd_val(swr, 100.0f, 9999), 4);
+    to_bcd_be(out + 5, meter_bcd_val(alc, 10.0f, 100), 4);
+    return resp.set_command(C_VENDOR).set_subcommand(S_VENDOR_TXMETER).append_data(out, 7).get_packet();
+}
+
 std::string_view handle_vendor_x7e(const CivPacketView &request, CivTxPacker &resp) {
     if (request.get_command_data().size() < 1) {
         return civ::detail::set_unsupported(request, resp);
@@ -629,6 +661,7 @@ std::string_view handle_vendor_x7e(const CivPacketView &request, CivTxPacker &re
         case S_VENDOR_FILTER:  return handle_vendor_filter(request, resp);
         case S_VENDOR_DNF:     return handle_vendor_dnf(request, resp);
         case S_VENDOR_STATION: return handle_vendor_station(request, resp);
+        case S_VENDOR_TXMETER: return handle_vendor_txmeter(request, resp);
         default:               return civ::detail::set_unsupported(request, resp);
     }
 }
