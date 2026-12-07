@@ -106,6 +106,67 @@ static uint32_t          dsp_audio_sub_id     = DSP_AUDIO_SUB_INVALID;
 // Application ports injected by cat_lan_init().
 static const app_ports_t *g_ports = nullptr;
 
+// PTT keyed by the network client (1C 00 01 on the CI-V port).
+// If the client vanished during TX (computer asleep, program hung or closed
+// badly, Wi-Fi gone) the radio stayed in TX for good: the session was closed
+// on ping timeout or CLOSE, but the PTT was never released, so SSB went on
+// transmitting nothing and AM/FM their carrier. Now a PTT keyed from the
+// network is released when the session ends, and when no TX audio packet has
+// come from the client for LAN_TX_AUDIO_TIMEOUT. Packets count, not silence:
+// a client keeps sending them through the pauses of speech. A PTT from the
+// microphone, the radio's keys, its own apps (FT8, voice messages...) or the
+// serial/USB CAT is never touched. All of it runs in the LAN thread
+// (cat_lan_destruct(): after joining it).
+#define LAN_TX_AUDIO_TIMEOUT std::chrono::seconds(3)
+#define LAN_PTT_TX_WAIT      std::chrono::seconds(2) // keyed, TX not seen yet
+static bool lan_ptt_active  = false;
+static bool lan_ptt_seen_tx = false;
+static std::chrono::steady_clock::time_point lan_ptt_on_time;
+static std::chrono::steady_clock::time_point lan_last_tx_audio;
+
+static void lan_ptt_release(const char *why) {
+    if (!lan_ptt_active) return;
+    lan_ptt_active  = false;
+    lan_ptt_seen_tx = false;
+    if (!g_ports) return;
+    if (!g_ports->radio->is_rx()) {
+        g_ports->radio->set_ptt(false);
+        LV_LOG_WARN("LAN: %s, PTT released", why);
+    }
+}
+
+// A CI-V frame from the network client: is it 1C 00 00/01 (set PTT)?
+static void lan_ptt_note(const uint8_t *civ, size_t len) {
+    if (len != 8 || civ[4] != 0x1C || civ[5] != 0x00 || civ[7] != 0xFD) return;
+    if (civ[6] == 0x01) {
+        if (lan_ptt_active) return; // repeated: the audio clock goes on
+        lan_ptt_active    = true;
+        lan_ptt_seen_tx   = false;
+        lan_ptt_on_time   = std::chrono::steady_clock::now();
+        lan_last_tx_audio = lan_ptt_on_time;
+    } else if (civ[6] == 0x00) {
+        lan_ptt_active  = false;
+        lan_ptt_seen_tx = false;
+    }
+}
+
+// Poll loop, every <= POLL_TIMEOUT_MS
+static void lan_ptt_watchdog(void) {
+    if (!lan_ptt_active || !g_ports) return;
+    auto now = std::chrono::steady_clock::now();
+    if (!g_ports->radio->is_rx()) {
+        lan_ptt_seen_tx = true;
+    } else if (lan_ptt_seen_tx || now - lan_ptt_on_time >= LAN_PTT_TX_WAIT) {
+        // Back in RX some other way, or the TX was refused: not ours to
+        // watch any more, or a later microphone PTT would be released.
+        lan_ptt_active  = false;
+        lan_ptt_seen_tx = false;
+        return;
+    }
+    if (now - lan_last_tx_audio >= LAN_TX_AUDIO_TIMEOUT)
+        lan_ptt_release("TX audio stopped for 3 s");
+}
+
 // DSP PSD subscription backing the CI-V scope streamer.
 static uint32_t scope_psd_sub_id = PSD_SUB_INVALID;
 
@@ -201,6 +262,9 @@ static bool audio_allowed(const uint8_t *buf, size_t len, const sockaddr_in *src
 // Drops what belongs to the session: audio, the CI-V client, the scope
 // stream, the queues. The control client and auth_state are the caller's.
 static void end_session(void) {
+    // A PTT keyed from the network never outlives its session (close, ping
+    // timeout, a new are-you-there or login)
+    lan_ptt_release("session ended");
     cleanup_audio();
     client_civ_valid = false;
     scope_streamer_set_notify(nullptr);
@@ -651,6 +715,7 @@ static void process_audio_packet(const uint8_t *buf, size_t len, const sockaddr_
             LV_LOG_INFO("LAN/AUDIO: ready");
         } else if (hdr->type == CTL_TYPE_CLOSE) {
             LV_LOG_INFO("LAN/AUDIO: close received");
+            lan_ptt_release("client closed the audio stream");
             cleanup_audio();
         }
         return;
@@ -666,6 +731,8 @@ static void process_audio_packet(const uint8_t *buf, size_t len, const sockaddr_
         uint16_t datalen = ntohs(ap->datalen);
         size_t payload_offset = AUDIO_SIZE;
         if (payload_offset + datalen > len) return;
+
+        lan_last_tx_audio = std::chrono::steady_clock::now(); // PTT watchdog
 
         if (wfview_player) {
             const int16_t *pcm = (const int16_t *)(buf + payload_offset);
@@ -780,6 +847,7 @@ static void process_civ_packet(const uint8_t *buf, size_t len, const sockaddr_in
                 if (payload_offset + civ_dlen <= len && civ_dlen >= FRAME_ADD_LEN + 2) {
                     const uint8_t *civ_payload = buf + payload_offset;
                     CivPacketView req(civ_payload, civ_dlen);
+                    lan_ptt_note(civ_payload, civ_dlen);
                     auto resp = process_civ_message(req, resp_packer);
                     if (!resp.empty()) {
                         civ_data_send(reinterpret_cast<const uint8_t *>(resp.data()), resp.size());
@@ -992,6 +1060,7 @@ static void cat_lan_thread() {
                 auth_state = ST_LISTENING;
             }
         }
+        lan_ptt_watchdog();
         check_retransmit();
         purge_buffer();
     }
@@ -1126,6 +1195,7 @@ void cat_lan_destruct(void) {
         delete thread;
         thread = nullptr;
     }
+    lan_ptt_release("LAN server stopped");
     if (fd_audio >= 0)         { close(fd_audio);         fd_audio         = -1; }
     if (fd_control >= 0)       { close(fd_control);       fd_control       = -1; }
     if (fd_civ >= 0)           { close(fd_civ);           fd_civ           = -1; }

@@ -30,11 +30,17 @@ namespace {
 
 // ---- fake radio ---------------------------------------------------------------
 
-std::atomic<int> ptt_on{0};
-std::atomic<int> audio_sent{0};
+std::atomic<int>  ptt_on{0};
+std::atomic<int>  ptt_off{0};
+std::atomic<int>  audio_sent{0};
+std::atomic<bool> radio_tx{false};  // the radio transmitting
+std::atomic<bool> tx_follows{false}; // keying the fake radio puts it in TX
 
-bool  fake_is_rx() { return true; }
-void  fake_set_ptt(bool on) { if (on) ptt_on++; }
+bool  fake_is_rx() { return !radio_tx; }
+void  fake_set_ptt(bool on) {
+    if (on) ptt_on++; else ptt_off++;
+    if (tx_follows) radio_tx = on;
+}
 bool  fake_tx_info(uint8_t *, float *alc, float *pwr, float *vswr) { *alc = 0; *pwr = 0; *vswr = 1; return false; }
 float fake_s_meter() { return -73.0f; }
 
@@ -172,8 +178,11 @@ struct Client {
         send(CONTROL, b, sizeof(b));
     }
 
-    void ptt_on_frame() {
-        const uint8_t  frame[] = {0xFE, 0xFE, 0xA4, 0xE0, 0x1C, 0x00, 0x01, 0xFD};
+    void ptt_on_frame() { ptt_frame(0x01); }
+    void ptt_off_frame() { ptt_frame(0x00); }
+
+    void ptt_frame(uint8_t on) {
+        const uint8_t  frame[] = {0xFE, 0xFE, 0xA4, 0xE0, 0x1C, 0x00, on, 0xFD};
         uint8_t        b[PING_SIZE + sizeof(frame)] = {0};
         ping_packet_t *h = (ping_packet_t *)b;
         h->len     = sizeof(b);
@@ -332,5 +341,122 @@ TEST_CASE("Network CAT: nothing without the login, and only the logged-in statio
         CHECK_FALSE(next.replies().empty());
     }
 
+    cat_lan_destruct();
+}
+
+// ---- TX from the network: released when the client goes away -----------------
+
+namespace {
+
+// A station logged in with its CI-V and audio streams open, as wfview does
+struct Station {
+    Client ctrl, civ, audio;
+
+    Station(uint32_t id) : ctrl("127.0.0.1", id), civ("127.0.0.1", id + 1), audio("127.0.0.1", id + 2) {
+        ctrl.hello();
+        ctrl.login("root", "root");
+        REQUIRE(ctrl.login_answer() == 1);
+        ctrl.token();
+        ctrl.replies();
+        ctrl.stream();
+        ctrl.replies();
+        civ.control(CIV, 0x03);
+        civ.replies();
+        audio.control(AUDIO, 0x03);
+        audio.replies();
+    }
+};
+
+void wait_ms(int ms) { std::this_thread::sleep_for(std::chrono::milliseconds(ms)); }
+
+// Audio packets every 200 ms for ms milliseconds, as a client in TX sends them
+void send_audio_for(Client &audio, int ms) {
+    for (int t = 0; t < ms; t += 200) {
+        audio.audio_data();
+        wait_ms(200);
+    }
+}
+
+} // namespace
+
+TEST_CASE("Network CAT: a PTT keyed from the network is released when the client goes away", "[cat][lan]") {
+    TestDbGuard     db;
+    SettingsManager mgr;
+    REQUIRE(store_save<int32_t>(StorageType::GLOBAL, 0, "band_id", 5) == SUCCESS);
+    mgr.init_load();
+    cfg_set_instance(&mgr);
+    civ_set_ports(&ports);
+    REQUIRE(cat_lan_init(&ports) == 0);
+    tx_follows = true;
+    radio_tx   = false;
+
+    SECTION("audio keeps it in TX; 3 s without audio packets release it") {
+        Station st(0x100);
+        st.civ.ptt_on_frame();
+        settle();
+        REQUIRE(radio_tx);
+        send_audio_for(st.audio, 4000); // longer than the 3 s: audio flowing
+        CHECK(radio_tx);
+        wait_ms(3600);                  // the client stops sending
+        CHECK_FALSE(radio_tx);
+        st.ctrl.control(CONTROL, CTL_TYPE_CLOSE);
+        settle();
+    }
+
+    SECTION("the client closing its session releases it at once") {
+        Station st(0x200);
+        st.civ.ptt_on_frame();
+        st.audio.audio_data();
+        settle();
+        REQUIRE(radio_tx);
+        st.ctrl.control(CONTROL, CTL_TYPE_CLOSE);
+        settle();
+        CHECK_FALSE(radio_tx);
+    }
+
+    SECTION("the client closing its audio stream releases it at once") {
+        Station st(0x300);
+        st.civ.ptt_on_frame();
+        st.audio.audio_data();
+        settle();
+        REQUIRE(radio_tx);
+        st.audio.control(AUDIO, CTL_TYPE_CLOSE);
+        settle();
+        CHECK_FALSE(radio_tx);
+        st.ctrl.control(CONTROL, CTL_TYPE_CLOSE);
+        settle();
+    }
+
+    SECTION("the client unkeying: RX, and nothing more to release") {
+        Station st(0x400);
+        st.civ.ptt_on_frame();
+        st.audio.audio_data();
+        settle();
+        REQUIRE(radio_tx);
+        st.civ.ptt_off_frame();
+        settle();
+        CHECK_FALSE(radio_tx);
+        int offs = ptt_off;
+        wait_ms(3600);
+        CHECK(ptt_off == offs);
+        st.ctrl.control(CONTROL, CTL_TYPE_CLOSE);
+        settle();
+    }
+
+    SECTION("a TX not keyed from the network (microphone, the radio's apps) is never touched") {
+        Station st(0x500);
+        int offs = ptt_off;
+        radio_tx = true;                // keyed on the radio
+        wait_ms(3600);
+        CHECK(radio_tx);
+        st.ctrl.control(CONTROL, CTL_TYPE_CLOSE);
+        settle();
+        CHECK(radio_tx);
+        CHECK(ptt_off == offs);
+        radio_tx = false;
+    }
+
+    tx_follows = false;
+    radio_tx   = false;
     cat_lan_destruct();
 }
