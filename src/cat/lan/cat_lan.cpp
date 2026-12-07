@@ -777,7 +777,11 @@ static void process_civ_packet(const uint8_t *buf, size_t len, const sockaddr_in
             if (in->type != 0x01 && in->reply == (uint8_t)0xC1) {
                 uint16_t civ_dlen = in->datalen;
                 size_t payload_offset = PING_SIZE;
-                if (payload_offset + civ_dlen <= len && civ_dlen >= FRAME_ADD_LEN + 2) {
+                // A frame without data (FE FE A4 E0 cmd FD) is 6 bytes: the
+                // reads 03, 04, 07, 0F, 10 and 11. They used to be dropped
+                // here (minimum 7) with no answer, while the serial CAT
+                // (cat.cpp) answers anything longer than 5 bytes.
+                if (payload_offset + civ_dlen <= len && civ_dlen >= FRAME_ADD_LEN + 1) {
                     const uint8_t *civ_payload = buf + payload_offset;
                     CivPacketView req(civ_payload, civ_dlen);
                     auto resp = process_civ_message(req, resp_packer);
