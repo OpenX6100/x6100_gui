@@ -800,6 +800,53 @@ TEST_CASE("16 12 with an unknown code is NG and changes nothing", "[cat]") {
 }
 
 
+// ---- 1C 01, ATU on/off -----------------------------------------------------
+
+TEST_CASE("1C 01 reads and sets the ATU as the ATU key does", "[cat]") {
+    TestDbGuard db;
+    SettingsManager mgr;
+    init_band_5(db, mgr);
+    cfg_set_instance(&mgr);
+
+    const std::vector<uint8_t> ok = {0xFE, 0xFE, 0xE0, LOCAL_ADDRESS, CODE_OK, 0xFD};
+    mgr.p_atu_enabled.set(0);
+    REQUIRE(civ_run(ci_v_frame(0x1C, {0x01})) == std::vector<uint8_t>({
+        0xFE, 0xFE, 0xE0, LOCAL_ADDRESS, 0x1C, 0x01, 0x00, 0xFD
+    }));
+    REQUIRE(civ_run(ci_v_frame(0x1C, {0x01, 0x01})) == ok);
+    REQUIRE(mgr.p_atu_enabled.get() == 1);
+    REQUIRE(civ_run(ci_v_frame(0x1C, {0x01})) == std::vector<uint8_t>({
+        0xFE, 0xFE, 0xE0, LOCAL_ADDRESS, 0x1C, 0x01, 0x01, 0xFD
+    }));
+    REQUIRE(civ_run(ci_v_frame(0x1C, {0x01, 0x00})) == ok);
+    REQUIRE(mgr.p_atu_enabled.get() == 0);
+}
+
+TEST_CASE("1C 01 02 (start tuning) and other values are NG and change nothing", "[cat]") {
+    TestDbGuard db;
+    SettingsManager mgr;
+    init_band_5(db, mgr);
+    cfg_set_instance(&mgr);
+
+    mgr.p_atu_enabled.set(1);
+    const std::vector<uint8_t> ng = {0xFE, 0xFE, 0xE0, LOCAL_ADDRESS, CODE_NG, 0xFD};
+    REQUIRE(civ_run(ci_v_frame(0x1C, {0x01, 0x02})) == ng);
+    REQUIRE(civ_run(ci_v_frame(0x1C, {0x01, 0x03})) == ng);
+    REQUIRE(civ_run(ci_v_frame(0x1C, {0x01, 0x01, 0x00})) == ng);
+    REQUIRE(mgr.p_atu_enabled.get() == 1);
+}
+
+TEST_CASE("1C 00 (PTT) read is unchanged by 1C 01", "[cat]") {
+    TestDbGuard db;
+    SettingsManager mgr;
+    init_band_5(db, mgr);
+    cfg_set_instance(&mgr);
+
+    REQUIRE(civ_run(ci_v_frame(0x1C, {0x00})) == std::vector<uint8_t>({
+        0xFE, 0xFE, 0xE0, LOCAL_ADDRESS, 0x1C, 0x00, 0x00, 0xFD
+    }));
+}
+
 // ---- cleanup ---------------------------------------------------------------
 
 TEST_CASE("cfg_set_instance(nullptr) restores production global", "[cat]") {

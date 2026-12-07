@@ -928,6 +928,26 @@ std::string_view handle_ctl_ptt_x1c(const CivPacketView &request, CivTxPacker &r
             return resp.set_command(request.get_command()).set_subcommand(0x00).append_byte(CODE_OK).get_packet();
         }
     }
+    // 1C 01: the ATU on or off, as a short press of the radio's ATU key
+    // (toggle_atu_enabled() in main_screen.c): the same global parameter,
+    // whose observers tell the BASE, load the tuning memory for the antenna
+    // and frequency, and redraw the label.  The key's voice and message stay
+    // with the key, as for the other CAT writes.  Never transmits: 02 (start
+    // tuning, the key's long press) is not supported and answers NG.
+    if ((data_size >= 1) && (request.get_subcommand() == 0x01)) {
+        if (data_size == 1) {
+            return resp.set_command(request.get_command()).set_subcommand(0x01)
+                .append_byte(static_cast<uint8_t>(cfg.atu_enabled()->get() ? 1 : 0)).get_packet();
+        }
+        if (data_size == 2) {
+            uint8_t v = static_cast<uint8_t>(request.get_command_data()[1]);
+            if (v == 0 || v == 1) {
+                cfg.atu_enabled()->set(v);
+                return resp.set_ok().get_packet();
+            }
+        }
+        return resp.set_ng().get_packet();
+    }
     return civ::detail::set_unsupported(request, resp);
 }
 
