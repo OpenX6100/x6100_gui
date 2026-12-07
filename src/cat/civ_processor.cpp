@@ -74,6 +74,7 @@ constexpr uint8_t S_VENDOR_DNF    = 0x02; /* notch: on, auto, centre, width */
 constexpr uint8_t S_VENDOR_STATION = 0x03; /* station identity, read only */
 constexpr uint8_t S_VENDOR_TXMETER = 0x04; /* TX power, SWR, ALC, read only */
 constexpr uint8_t S_VENDOR_BUSY   = 0x05; /* radio busy (an app is open), read only */
+constexpr uint8_t S_VENDOR_ATU    = 0x06; /* ATU on, tuning memory for this frequency, read only */
 
 constexpr uint8_t CODE_OK = 0xFB;
 constexpr uint8_t CODE_NG = 0xFA;
@@ -669,6 +670,23 @@ static std::string_view handle_vendor_busy(const CivPacketView &request, CivTxPa
     return resp.set_command(C_VENDOR).set_subcommand(S_VENDOR_BUSY).append_byte(bb).get_packet();
 }
 
+// 7E 06: ATU state as the radio's ATU label shows it, read only:
+//   7E 06 -> 7E 06 EN MM
+// EN: the ATU is on (cfg.atu_enabled(), the ATU key, as 1C 01); MM: a
+// tuning memory is loaded for the current antenna and frequency
+// (cfg_atu_is_loaded(): the label white rather than orange), 00 whenever
+// the ATU is off. Both are read under their own locks. NG with any byte
+// after 06.
+static std::string_view handle_vendor_atu(const CivPacketView &request, CivTxPacker &resp) {
+    if (request.get_subcommand_data().size() != 0) {
+        return resp.set_ng().get_packet();
+    }
+    uint8_t out[2];
+    out[0] = cfg.atu_enabled()->get() ? 1 : 0;
+    out[1] = cfg_atu_is_loaded() ? 1 : 0;
+    return resp.set_command(C_VENDOR).set_subcommand(S_VENDOR_ATU).append_data(out, 2).get_packet();
+}
+
 std::string_view handle_vendor_x7e(const CivPacketView &request, CivTxPacker &resp) {
     if (request.get_command_data().size() < 1) {
         return civ::detail::set_unsupported(request, resp);
@@ -679,6 +697,7 @@ std::string_view handle_vendor_x7e(const CivPacketView &request, CivTxPacker &re
         case S_VENDOR_STATION: return handle_vendor_station(request, resp);
         case S_VENDOR_TXMETER: return handle_vendor_txmeter(request, resp);
         case S_VENDOR_BUSY:    return handle_vendor_busy(request, resp);
+        case S_VENDOR_ATU:     return handle_vendor_atu(request, resp);
         default:               return civ::detail::set_unsupported(request, resp);
     }
 }

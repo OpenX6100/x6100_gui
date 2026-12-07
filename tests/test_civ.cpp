@@ -11,6 +11,7 @@
 
 #include "cat/civ_processor.h"
 #include "cat/civ_protocol.h"
+#include "cfg/atu.h"
 #include "cfg/db.h"
 #include "cfg/settings_internal.h"
 #include "cfg/settings_manager.h"
@@ -815,6 +816,31 @@ TEST_CASE("7E 05 with data is NG (read only)", "[cat]") {
     cfg_set_instance(&mgr);
 
     REQUIRE(vendor_run({0x05, 0x00}) == VENDOR_NG);
+}
+
+TEST_CASE("7E 06 reads ATU on and tuning memory loaded", "[cat]") {
+    TestDbGuard db;
+    SettingsManager mgr;
+    init_band_5(db, mgr);
+    cfg_set_instance(&mgr);
+
+    mgr.p_atu_enabled.set(0);
+    atu_network.loaded.set(false);
+    REQUIRE(vendor_run({0x06}) == vendor_answer({0x06, 0x00, 0x00}));
+    mgr.p_atu_enabled.set(1);
+    REQUIRE(vendor_run({0x06}) == vendor_answer({0x06, 0x01, 0x00}));
+    atu_network.loaded.set(true);
+    REQUIRE(vendor_run({0x06}) == vendor_answer({0x06, 0x01, 0x01}));
+    atu_network.loaded.set(false);
+}
+
+TEST_CASE("7E 06 with data is NG (read only)", "[cat]") {
+    TestDbGuard db;
+    SettingsManager mgr;
+    init_band_5(db, mgr);
+    cfg_set_instance(&mgr);
+
+    REQUIRE(vendor_run({0x06, 0x01}) == VENDOR_NG);
 }
 
 
