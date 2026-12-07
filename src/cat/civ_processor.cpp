@@ -70,6 +70,7 @@ constexpr uint8_t C_CTL_MTEXT = 0x70; /* Microtelecom Extension */
 constexpr uint8_t C_CTL_MISC = 0x7f;  /* Miscellaneous control, Sc */
 constexpr uint8_t C_VENDOR        = 0x7e; /* OpenX6100 vendor commands, not Icom (see docs/cat-vendor-commands.md) */
 constexpr uint8_t S_VENDOR_FILTER = 0x01; /* RX filter edges in Hz */
+constexpr uint8_t S_VENDOR_DNF    = 0x02; /* notch: on, auto, centre, width */
 
 constexpr uint8_t CODE_OK = 0xFB;
 constexpr uint8_t CODE_NG = 0xFA;
@@ -542,12 +543,50 @@ static std::string_view handle_vendor_filter(const CivPacketView &request, CivTx
     return resp.set_ok().get_packet();
 }
 
+// 7E 02: notch (DNF), the radio's own parameters and ranges:
+//   read   7E 02                   -> 7E 02 ON AU CC CC WW WW
+//   write  7E 02 ON AU CC CC WW WW -> FB, or FA
+// ON, AU: DNF on and AUTO, 00/01; CC CC: centre in Hz (100-3000), WW WW:
+// width in Hz (10-100). No CI-V command reached the notch (16 41 / 16 48
+// answer NG). All four are always written: centre and width first, then
+// AUTO, then ON, so the notch comes on where it belongs. The radio's own
+// observers pass them to the BASE and redraw the notch.
+static std::string_view handle_vendor_dnf(const CivPacketView &request, CivTxPacker &resp) {
+    std::string_view d = request.get_subcommand_data();
+    if (d.size() == 0) {
+        uint8_t out[6];
+        out[0] = cfg.dsp.dnf()->get() ? 1 : 0;
+        out[1] = cfg.dsp.dnf_auto()->get() ? 1 : 0;
+        to_bcd_be(out + 2, (uint64_t)std::max<int32_t>(0, cfg.dsp.dnf_center()->get()), 4);
+        to_bcd_be(out + 4, (uint64_t)std::max<int32_t>(0, cfg.dsp.dnf_width()->get()), 4);
+        return resp.set_command(C_VENDOR).set_subcommand(S_VENDOR_DNF).append_data(out, 6).get_packet();
+    }
+    if (d.size() != 6) {
+        return resp.set_ng().get_packet();
+    }
+    uint8_t on = (uint8_t)d[0], au = (uint8_t)d[1];
+    if (on > 1 || au > 1 || !bcd_valid(d.substr(2, 4))) {
+        return resp.set_ng().get_packet();
+    }
+    int32_t center = bcd4_be(d.substr(2, 2));
+    int32_t width  = bcd4_be(d.substr(4, 2));
+    if (center < 100 || center > 3000 || width < 10 || width > 100) {
+        return resp.set_ng().get_packet();
+    }
+    cfg.dsp.dnf_center()->set(center);
+    cfg.dsp.dnf_width()->set(width);
+    cfg.dsp.dnf_auto()->set(au);
+    cfg.dsp.dnf()->set(on);
+    return resp.set_ok().get_packet();
+}
+
 std::string_view handle_vendor_x7e(const CivPacketView &request, CivTxPacker &resp) {
     if (request.get_command_data().size() < 1) {
         return civ::detail::set_unsupported(request, resp);
     }
     switch (request.get_subcommand()) {
         case S_VENDOR_FILTER:  return handle_vendor_filter(request, resp);
+        case S_VENDOR_DNF:     return handle_vendor_dnf(request, resp);
         default:               return civ::detail::set_unsupported(request, resp);
     }
 }

@@ -688,6 +688,36 @@ TEST_CASE("7E 01 with bad edges is NG and changes nothing", "[cat]") {
     REQUIRE(vendor_run({0x01}) == vendor_answer({0x01, 0x01, 0x00, 0x25, 0x00}));
 }
 
+TEST_CASE("7E 02 sets and reads the notch", "[cat]") {
+    TestDbGuard db;
+    SettingsManager mgr;
+    init_band_5(db, mgr);
+    cfg_set_instance(&mgr);
+
+    REQUIRE(vendor_run({0x02, 0x01, 0x00, 0x15, 0x00, 0x00, 0x30}) == VENDOR_OK);
+    REQUIRE(mgr.p_dnf.get() == 1);
+    REQUIRE(mgr.p_dnf_auto.get() == 0);
+    REQUIRE(mgr.p_dnf_center.get() == 1500);
+    REQUIRE(mgr.p_dnf_width.get() == 30);
+    REQUIRE(vendor_run({0x02}) == vendor_answer({0x02, 0x01, 0x00, 0x15, 0x00, 0x00, 0x30}));
+}
+
+TEST_CASE("7E 02 out of range is NG and changes nothing", "[cat]") {
+    TestDbGuard db;
+    SettingsManager mgr;
+    init_band_5(db, mgr);
+    cfg_set_instance(&mgr);
+
+    REQUIRE(vendor_run({0x02, 0x01, 0x00, 0x15, 0x00, 0x00, 0x30}) == VENDOR_OK);
+    REQUIRE(vendor_run({0x02, 0x01, 0x00, 0x00, 0x50, 0x00, 0x30}) == VENDOR_NG); // centre 50
+    REQUIRE(vendor_run({0x02, 0x01, 0x00, 0x31, 0x00, 0x00, 0x30}) == VENDOR_NG); // centre 3100
+    REQUIRE(vendor_run({0x02, 0x01, 0x00, 0x15, 0x00, 0x00, 0x05}) == VENDOR_NG); // width 5
+    REQUIRE(vendor_run({0x02, 0x01, 0x00, 0x15, 0x00, 0x01, 0x50}) == VENDOR_NG); // width 150
+    REQUIRE(vendor_run({0x02, 0x02, 0x00, 0x15, 0x00, 0x00, 0x30}) == VENDOR_NG); // ON = 02
+    REQUIRE(vendor_run({0x02, 0x01, 0x00, 0x15, 0x00, 0x00}) == VENDOR_NG);       // short
+    REQUIRE(vendor_run({0x02}) == vendor_answer({0x02, 0x01, 0x00, 0x15, 0x00, 0x00, 0x30}));
+}
+
 
 // ---- C_SEND_SEL_FREQ (0x25) ------------------------------------------------
 
