@@ -71,6 +71,7 @@ constexpr uint8_t C_CTL_MISC = 0x7f;  /* Miscellaneous control, Sc */
 constexpr uint8_t C_VENDOR        = 0x7e; /* OpenX6100 vendor commands, not Icom (see docs/cat-vendor-commands.md) */
 constexpr uint8_t S_VENDOR_FILTER = 0x01; /* RX filter edges in Hz */
 constexpr uint8_t S_VENDOR_DNF    = 0x02; /* notch: on, auto, centre, width */
+constexpr uint8_t S_VENDOR_STATION = 0x03; /* station identity, read only */
 
 constexpr uint8_t CODE_OK = 0xFB;
 constexpr uint8_t CODE_NG = 0xFA;
@@ -580,6 +581,46 @@ static std::string_view handle_vendor_dnf(const CivPacketView &request, CivTxPac
     return resp.set_ok().get_packet();
 }
 
+// 7E 03 NN: station identity, read only, one field per request:
+//   7E 03 NN -> 7E 03 NN <text>
+// NN: 00 callsign, 01 locator (qth), 02 operator's town (op_qth), 03
+// operator's name. <text>: the stored string, UTF-8, no terminator, at most
+// 32 bytes (cut without splitting a character), nothing if not set;
+// FD/FE/FF and control bytes become '?'. NG with no NN, NN > 03 or any byte
+// after NN (a write: the identity is changed on the radio only). A client's
+// macros (MYCALL, MYLOC...) take it from the radio, one source. One field
+// per request: the CI-V answer buffer is 64 bytes on both ports and
+// CivTxPacker does not check the length.
+#define STATION_TEXT_MAX 32
+static std::string_view handle_vendor_station(const CivPacketView &request, CivTxPacker &resp) {
+    std::string_view d = request.get_subcommand_data();
+    if (d.size() != 1) {
+        return resp.set_ng().get_packet();
+    }
+    uint8_t field = (uint8_t)d[0];
+    std::string text;
+    switch (field) {
+        case 0x00: text = cfg.callsign()->get(); break;
+        case 0x01: text = cfg.qth()->get(); break;
+        case 0x02: text = cfg.op_qth()->get(); break;
+        case 0x03: text = cfg.op_name()->get(); break;
+        default:   return resp.set_ng().get_packet();
+    }
+    size_t n = std::min(text.size(), (size_t)STATION_TEXT_MAX);
+    if (n < text.size()) {
+        /* do not split a UTF-8 character: back while the next byte
+         * would be a continuation byte (10xxxxxx) */
+        while (n > 0 && ((uint8_t)text[n] & 0xC0) == 0x80) n--;
+    }
+    uint8_t out[1 + STATION_TEXT_MAX];
+    out[0] = field;
+    for (size_t i = 0; i < n; i++) {
+        uint8_t c = (uint8_t)text[i];
+        out[1 + i] = (c >= 0xFD || c < 0x20 || c == 0x7F) ? '?' : c;
+    }
+    return resp.set_command(C_VENDOR).set_subcommand(S_VENDOR_STATION).append_data(out, 1 + n).get_packet();
+}
+
 std::string_view handle_vendor_x7e(const CivPacketView &request, CivTxPacker &resp) {
     if (request.get_command_data().size() < 1) {
         return civ::detail::set_unsupported(request, resp);
@@ -587,6 +628,7 @@ std::string_view handle_vendor_x7e(const CivPacketView &request, CivTxPacker &re
     switch (request.get_subcommand()) {
         case S_VENDOR_FILTER:  return handle_vendor_filter(request, resp);
         case S_VENDOR_DNF:     return handle_vendor_dnf(request, resp);
+        case S_VENDOR_STATION: return handle_vendor_station(request, resp);
         default:               return civ::detail::set_unsupported(request, resp);
     }
 }

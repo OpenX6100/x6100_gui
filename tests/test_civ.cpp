@@ -718,6 +718,55 @@ TEST_CASE("7E 02 out of range is NG and changes nothing", "[cat]") {
     REQUIRE(vendor_run({0x02}) == vendor_answer({0x02, 0x01, 0x00, 0x15, 0x00, 0x00, 0x30}));
 }
 
+TEST_CASE("7E 03 reads the station identity, one field per request", "[cat]") {
+    TestDbGuard db;
+    SettingsManager mgr;
+    init_band_5(db, mgr);
+    cfg_set_instance(&mgr);
+
+    mgr.p_callsign.set(std::string("IK1ABC"));
+    mgr.p_qth.set(std::string("JN45"));
+    mgr.p_op_qth.set(std::string(""));
+    mgr.p_op_name.set(std::string("Niccol\xC3\xB2"));
+    REQUIRE(vendor_run({0x03, 0x00}) == vendor_answer({0x03, 0x00, 'I', 'K', '1', 'A', 'B', 'C'}));
+    REQUIRE(vendor_run({0x03, 0x01}) == vendor_answer({0x03, 0x01, 'J', 'N', '4', '5'}));
+    REQUIRE(vendor_run({0x03, 0x02}) == vendor_answer({0x03, 0x02}));
+    REQUIRE(vendor_run({0x03, 0x03}) == vendor_answer({0x03, 0x03, 'N', 'i', 'c', 'c', 'o', 'l', 0xC3, 0xB2}));
+}
+
+TEST_CASE("7E 03 cuts at 32 bytes without splitting a character", "[cat]") {
+    TestDbGuard db;
+    SettingsManager mgr;
+    init_band_5(db, mgr);
+    cfg_set_instance(&mgr);
+
+    mgr.p_op_name.set(std::string(40, 'A'));
+    auto a = vendor_run({0x03, 0x03});
+    REQUIRE(a.size() == 8 + 32); // FE FE E0 A4 7E 03 NN ... FD
+
+    // a 2-byte character across the 32nd byte: 31 bytes
+    mgr.p_op_name.set(std::string(31, 'A') + "\xC3\xB2" + "BB");
+    a = vendor_run({0x03, 0x03});
+    REQUIRE(a.size() == 8 + 31);
+
+    // a control byte becomes '?'
+    mgr.p_op_name.set(std::string("A\x01" "B"));
+    REQUIRE(vendor_run({0x03, 0x03}) == vendor_answer({0x03, 0x03, 'A', '?', 'B'}));
+}
+
+TEST_CASE("7E 03 without a field, an unknown field or with data is NG", "[cat]") {
+    TestDbGuard db;
+    SettingsManager mgr;
+    init_band_5(db, mgr);
+    cfg_set_instance(&mgr);
+
+    mgr.p_callsign.set(std::string("IK1ABC"));
+    REQUIRE(vendor_run({0x03}) == VENDOR_NG);
+    REQUIRE(vendor_run({0x03, 0x04}) == VENDOR_NG);
+    REQUIRE(vendor_run({0x03, 0x00, 0x41}) == VENDOR_NG);
+    REQUIRE(mgr.p_callsign.get() == "IK1ABC");
+}
+
 
 // ---- C_SEND_SEL_FREQ (0x25) ------------------------------------------------
 
