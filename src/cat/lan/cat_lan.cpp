@@ -111,11 +111,12 @@ static const app_ports_t *g_ports = nullptr;
 // badly, Wi-Fi gone) the radio stayed in TX for good: the session was closed
 // on ping timeout or CLOSE, but the PTT was never released, so SSB went on
 // transmitting nothing and AM/FM their carrier. Now a PTT keyed from the
-// network is released when the session ends, and when no TX audio packet has
-// come from the client for LAN_TX_AUDIO_TIMEOUT. Packets count, not silence:
-// a client keeps sending them through the pauses of speech. A PTT from the
-// microphone, the radio's keys, its own apps (FT8, voice messages...) or the
-// serial/USB CAT is never touched. All of it runs in the LAN thread
+// network is released when the session ends, and a modem TX also when no
+// TX audio packet has been played for LAN_TX_AUDIO_TIMEOUT. Packets count,
+// not silence: a client keeps sending them through the pauses of speech. A
+// TX the network didn't key (the microphone, the radio's keys, its own apps,
+// the serial/USB CAT) is never touched: 1C 00 01 answers NG while the radio
+// already transmits. All of it runs in the LAN thread
 // (cat_lan_destruct(): after joining it).
 #define LAN_TX_AUDIO_TIMEOUT std::chrono::seconds(3)
 #define LAN_PTT_TX_WAIT      std::chrono::seconds(2)         // keyed, TX not seen yet
@@ -142,13 +143,14 @@ static std::atomic<bool> lan_local_ptt{false};
 // client silent, and the client's voice or digital modes not at all.
 // So a client that sends TX audio (its stream request names a TX rate and
 // LPCM16 mono, see send_capabilities()) keys the modem with 1C 00 01 /
-// 1C 00 00, and its audio is played only while it transmits. A client that
-// asks for no TX audio (txenable 0; wfview asks whenever the radio offers it)
-// keys set_ptt() as before: the radio's mic/line input. Other TX codecs (uLaw, 8 bit, stereo, Opus) would go on the
-// air as noise: 1C 00 01 answers NG for them. A set_ptt() key has no audio
-// to watch, so only the end of the session releases it (as before). The
-// serial/USB CAT is unchanged (set_ptt). Record mode (x6100_voice_rec) is not set: with it the radio did
-// not go into TX (bt_audio.c).
+// 1C 00 00, and its audio is played only while it transmits. Other TX
+// codecs (uLaw, 8 bit, stereo, Opus) would go on the air as noise: 1C 00 01
+// answers NG for them. A client that asks for no TX audio (txenable 0;
+// wfview asks whenever the radio offers it) keys set_ptt() as before, the
+// radio's mic/line input, and that key is not watched either: it is the
+// client's until its 1C 00 00 or the end of its session. The serial/USB CAT
+// is unchanged (set_ptt). Record mode (x6100_voice_rec) is not set: with it
+// the radio did not go into TX (bt_audio.c).
 static bool lan_client_tx_audio(void) { return audio_tx_rate > 0; }
 static bool lan_tx_audio_usable(void) { return audio_tx_rate > 0 && audio_tx_codec == LAN_CODEC_LPCM16; }
 
@@ -237,25 +239,22 @@ static void lan_ptt_watchdog(void) {
         LV_LOG_WARN("LAN: PTT key pressed on the radio, network TX released");
         return;
     }
+    // A key of the radio's microphone (set_ptt(), a client with no TX audio)
+    // is not watched: as every network key before network TX audio, it is
+    // the client's until its 1C 00 00 or the end of its session.
+    if (!lan_tx_modem) return;
     bool rx = g_ports->radio->is_rx();
     if (!rx) {
         lan_ptt_seen_tx = true;
     } else if (lan_ptt_seen_tx || now - lan_ptt_on_time >= LAN_PTT_TX_WAIT) {
         // Back in RX some other way, or the TX was refused: not ours to
         // watch any more, or a later microphone PTT would be released. The
-        // modem request is withdrawn, so it cannot key the radio again, and
-        // a refused PTT request; a PTT once seen in TX was ended by whoever
-        // else holds that shared bit, which is theirs now.
-        bool refused = !lan_ptt_seen_tx;
-        LV_LOG_WARN("LAN: network TX %s", refused ? "refused" : "ended on the radio");
-        lan_ptt_active  = false;
-        lan_ptt_seen_tx = false;
-        if (lan_tx_modem || refused) lan_tx_off();
+        // modem request is withdrawn, so it cannot key the radio again.
+        LV_LOG_WARN("LAN: network TX %s", lan_ptt_seen_tx ? "ended on the radio" : "refused");
+        lan_ptt_release("TX ended on the radio, or refused");
         return;
     }
-    // Only the modem's TX has audio to watch: a key of the radio's microphone
-    // (no TX audio) is released by its 1C 00 00 or the end of the session
-    if (lan_tx_modem && now - lan_last_tx_audio >= LAN_TX_AUDIO_TIMEOUT)
+    if (now - lan_last_tx_audio >= LAN_TX_AUDIO_TIMEOUT)
         lan_ptt_release("TX audio stopped for 3 s");
 }
 

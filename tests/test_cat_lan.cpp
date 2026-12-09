@@ -589,6 +589,21 @@ TEST_CASE("Network CAT: TX from the network in the other cases", "[cat][lan]") {
         CHECK_FALSE(radio_tx);
     }
 
+    SECTION("a microphone key from the network is the client's until it unkeys, as before") {
+        Station st(0xA80, 0);
+        st.civ.ptt_on_frame();
+        settle();
+        REQUIRE(radio_tx);
+        radio_tx = false;              // the TX ended on the radio (SWR, the hand mic...)
+        wait_ms(2500);
+        int offs = ptt_off;
+        st.civ.ptt_off_frame();        // the client's unkey still clears its PTT
+        CHECK(ptt_answer(st.civ) == 0xFB);
+        CHECK(ptt_off == offs + 1);
+        st.ctrl.control(CONTROL, CTL_TYPE_CLOSE);
+        settle();
+    }
+
     SECTION("TX audio in a codec the radio can't play: NG, nothing keyed") {
         Station st(0xB00, 16000, 0x40); // Opus
         int mics = mic_ptt_on, keys = ptt_on;
