@@ -513,7 +513,8 @@ static int32_t bcd4_be(std::string_view d) {
 
 // 7E 01: RX filter edges, low and high in Hz, as the filter panel shows them:
 //   read   7E 01             -> 7E 01 LL LL HH HH
-//   write  7E 01 LL LL HH HH -> FB, or FA (bad BCD, low >= high, high > 6000)
+//   write  7E 01 LL LL HH HH -> FB, or FA (bad BCD, low >= high, high > 6000,
+//                                          CW/CW-R: high not above the key tone)
 // 1A 03 works with Icom's coarse bandwidth codes, symmetric around the
 // centre, and existing clients rely on that, so the edges get a command of
 // their own. The mode's rules are the computed filter parameters' own: AM/FM
@@ -540,7 +541,8 @@ static std::string_view handle_vendor_filter(const CivPacketView &request, CivTx
      * edges write that same width, so the edge written last would win and
      * one on the wrong side of the key tone gave a negative width (clipped
      * to about 1 Hz, answered FB). Only the high edge is used: width =
-     * 2 x (high - key tone); NG when it is not above the key tone. */
+     * 2 x (high - key tone), or above 2 x key tone low 0 and high as given
+     * (the filter's own CW rule); NG when it is not above the key tone. */
     x6100_mode_t mode = (x6100_mode_t)cfg.cur.mode()->get();
     if (mode == x6100_mode_cw || mode == x6100_mode_cwr) {
         if (high <= cfg.cw.key_tone()->get()) {

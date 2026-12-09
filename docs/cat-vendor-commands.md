@@ -47,7 +47,8 @@ write:  FE FE A4 E0 7E 01 LL LL HH HH FD  ->  FB, or FA
 - `LL LL` low edge, `HH HH` high edge, 0000–6000. Example, USB 50–2950 Hz:
   `7E 01 00 50 29 50`.
 - NG when the payload is not 4 bytes, a nibble is not a decimal digit,
-  `low >= high` or `high > 6000`.
+  `low >= high`, `high > 6000`, or in CW/CW-R `high` is not above the key
+  tone.
 - A write sets the same parameters as the filter panel, so the mode's rules
   are the radio's:
 
@@ -55,7 +56,7 @@ write:  FE FE A4 E0 7E 01 LL LL HH HH FD  ->  FB, or FA
   |---|---|
   | USB, LSB, USB-D, LSB-D | low and high as given |
   | AM, NFM | low stays 0; only high is set (send e.g. `00 00` as low) |
-  | CW, CW-R | centred on the key tone; only the high edge is used: width = 2 × (high − key tone). NG when high is not above the key tone |
+  | CW, CW-R | only the high edge is used: centred on the key tone, width = 2 × (high − key tone); above 2 × key tone, low 0 and high as given. NG when high is not above the key tone |
 
   Values the mode does not allow are clipped and answered `FB`: read the edges
   back after a write.

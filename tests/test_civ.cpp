@@ -720,8 +720,16 @@ TEST_CASE("7E 01 in CW sets the width from the high edge", "[cat]") {
     REQUIRE(vendor_run({0x01, 0x05, 0x00, 0x07, 0x00}) == VENDOR_NG);  // high = key tone
     REQUIRE(vendor_run({0x01}) == vendor_answer({0x01, 0x02, 0x00, 0x12, 0x00}));
 
+    // above 2 x key tone: low 0, high as given
+    REQUIRE(vendor_run({0x01, 0x00, 0x00, 0x20, 0x00}) == VENDOR_OK);  // 0-2000
+    REQUIRE(vendor_run({0x01}) == vendor_answer({0x01, 0x00, 0x00, 0x20, 0x00}));
+
+    // CW-R: the same rule, its own filter
     mgr.cp_cur_mode.set(x6100_mode_cwr);
-    REQUIRE(vendor_run({0x01, 0x01, 0x00, 0x05, 0x00}) == VENDOR_NG);
+    REQUIRE(vendor_run({0x01, 0x04, 0x50, 0x09, 0x50}) == VENDOR_OK);  // 450-950
+    REQUIRE(vendor_run({0x01}) == vendor_answer({0x01, 0x04, 0x50, 0x09, 0x50}));
+    REQUIRE(vendor_run({0x01, 0x01, 0x00, 0x05, 0x00}) == VENDOR_NG);  // 100-500
+    REQUIRE(vendor_run({0x01}) == vendor_answer({0x01, 0x04, 0x50, 0x09, 0x50}));
 }
 
 TEST_CASE("7E 02 sets and reads the notch", "[cat]") {
