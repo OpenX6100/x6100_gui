@@ -119,7 +119,7 @@ static const app_ports_t *g_ports = nullptr;
 // (cat_lan_destruct(): after joining it).
 #define LAN_TX_AUDIO_TIMEOUT std::chrono::seconds(3)
 #define LAN_PTT_TX_WAIT      std::chrono::seconds(2)         // keyed, TX not seen yet
-#define LAN_PTT_TX_GRACE     std::chrono::milliseconds(500)  // keyed over our last TX: it may still be ending
+#define LAN_KEY_HELD_MAX     std::chrono::seconds(1)         // front key "held" with the radio in RX: a lost release
 #define LAN_REKEY_WINDOW     std::chrono::seconds(1)         // our own TX still ending
 #define LAN_CODEC_LPCM16     0x04                            // wfview: LPCM, 1 channel, 16 bit
 static bool lan_ptt_active  = false;
@@ -136,6 +136,7 @@ static uint8_t  audio_tx_codec = 0;
 // over from a network TX, and held, when the network may not key
 static std::atomic<bool> lan_local_ptt{false};
 static std::atomic<bool> lan_local_ptt_held{false};
+static std::chrono::steady_clock::time_point lan_held_rx_since; // LAN thread: held, but the radio in RX
 
 // The network transmits with the modem, i.e. the codec's audio.
 // 1C 00 01 used to go to set_ptt(), and x6100_control_ptt_set() keys the
@@ -210,6 +211,7 @@ static bool lan_ptt_write(const uint8_t *civ, size_t len, CivTxPacker &resp, std
             lan_ptt_on_time   = now;
             lan_last_tx_audio = now;
             lan_ptt_off_time  = {};
+            lan_local_ptt.store(false); // a press from before this key is not about it
         }
         if (lan_tx_modem)
             g_ports->radio->set_modem(true);
@@ -235,6 +237,19 @@ static bool lan_ptt_write(const uint8_t *civ, size_t len, CivTxPacker &resp, std
 static void lan_ptt_watchdog(void) {
     bool key_pressed = lan_local_ptt.exchange(false);
     if (!g_ports) return;
+    // The front key "held" while the radio stays in RX: its release was lost
+    // (keypad.c sends none if another key was pressed meanwhile)
+    if (lan_local_ptt_held.load() && g_ports->radio->is_rx()) {
+        auto t = std::chrono::steady_clock::now();
+        if (lan_held_rx_since.time_since_epoch().count() == 0) {
+            lan_held_rx_since = t;
+        } else if (t - lan_held_rx_since >= LAN_KEY_HELD_MAX) {
+            lan_local_ptt_held.store(false);
+            lan_held_rx_since = {};
+        }
+    } else {
+        lan_held_rx_since = {};
+    }
     // The window for keying over our own ending TX closes once RX is seen
     if (!lan_ptt_active && lan_ptt_off_time.time_since_epoch().count() != 0 && g_ports->radio->is_rx())
         lan_ptt_off_time = {};
@@ -253,25 +268,28 @@ static void lan_ptt_watchdog(void) {
         LV_LOG_WARN("LAN: PTT key pressed on the radio, network TX released");
         return;
     }
-    if (!g_ports->radio->is_rx()) {
+    // A key of the radio's microphone (set_ptt(), no TX audio) is watched no
+    // further: it stays the client's until its 1C 00 00 or the end of its
+    // session, as before network TX audio.
+    if (!lan_tx_modem) return;
+    bool rx = g_ports->radio->is_rx();
+    if (lan_ptt_over_tx) {
         // Keyed over our own TX still reported (an unkey and a key in quick
-        // succession): that TX may be the old one ending, not counted yet.
-        if (!lan_ptt_over_tx || now - lan_ptt_on_time >= LAN_PTT_TX_GRACE) lan_ptt_seen_tx = true;
+        // succession): the first RX is that TX's end, and ours starts after.
+        if (rx) {
+            lan_ptt_over_tx = false;
+            lan_ptt_on_time = now;
+        }
+    } else if (!rx) {
+        lan_ptt_seen_tx = true;
     } else if (lan_ptt_seen_tx || now - lan_ptt_on_time >= LAN_PTT_TX_WAIT) {
         // Back in RX some other way, or the TX was refused: not ours to
         // watch any more, or a later microphone PTT would be released. The
-        // modem request is withdrawn, so it cannot key the radio again; a
-        // refused PTT request too (the PTT bit is shared: once the TX was
-        // seen, whatever ended it owns it now).
-        bool refused = !lan_ptt_seen_tx;
-        lan_ptt_active  = false;
-        lan_ptt_seen_tx = false;
-        if (lan_tx_modem || refused) lan_tx_off();
+        // modem request is withdrawn, so it cannot key the radio again.
+        lan_ptt_release("TX ended on the radio, or refused");
         return;
     }
-    // Only a client that sends TX audio: one keying the radio's microphone
-    // sends none (released at the end of its session).
-    if (lan_tx_modem && now - lan_last_tx_audio >= LAN_TX_AUDIO_TIMEOUT)
+    if (now - lan_last_tx_audio >= LAN_TX_AUDIO_TIMEOUT)
         lan_ptt_release("TX audio stopped for 3 s");
 }
 
@@ -373,6 +391,7 @@ static void end_session(void) {
     // A PTT keyed from the network never outlives its session (close, ping
     // timeout, a new are-you-there or login)
     lan_ptt_release("session ended");
+    lan_local_ptt_held.store(false); // never outlives a session either
     cleanup_audio();
     audio_tx_rate  = 0;  // the next session says its own
     audio_tx_codec = 0;
@@ -734,6 +753,7 @@ static void handle_conninfo_packet(const uint8_t *buf, size_t len) {
             g_ports->audio->player_release(wfview_player);
             uint32_t prate = lan_tx_audio_usable() ? audio_tx_rate : (uint32_t)audio_rx_rate;
             wfview_player  = g_ports->audio->create_player(prate, 1);
+            if (!wfview_player) LV_LOG_ERROR("LAN/AUDIO: failed to create audio player");
         }
         LV_LOG_INFO("LAN: client TX audio %u Hz, codec 0x%02X%s", (unsigned)audio_tx_rate, audio_tx_codec,
                     lan_client_tx_audio() && !lan_tx_audio_usable() ? " (not supported: no TX)" : "");
@@ -867,12 +887,12 @@ static void process_audio_packet(const uint8_t *buf, size_t len, const sockaddr_
         size_t payload_offset = AUDIO_SIZE;
         if (payload_offset + datalen > len) return;
 
-        if (!lan_tx_audio_usable()) return;
-        lan_last_tx_audio = std::chrono::steady_clock::now(); // PTT watchdog
         // wfview sends its TX audio all the time: played only while the
         // network transmits, never into the codec under FT8, a voice message
-        // or the Bluetooth headset, or in RX.
-        if (wfview_player && lan_ptt_active && lan_tx_modem) {
+        // or the Bluetooth headset, or in RX. Only audio played feeds the
+        // watchdog: a TX with no player is released after 3 s.
+        if (wfview_player && lan_tx_audio_usable() && lan_ptt_active && lan_tx_modem) {
+            lan_last_tx_audio = std::chrono::steady_clock::now();
             const int16_t *pcm = (const int16_t *)(buf + payload_offset);
             size_t nsamples = datalen / 2;
             g_ports->audio->player_send(wfview_player, const_cast<int16_t *>(pcm), nsamples);
