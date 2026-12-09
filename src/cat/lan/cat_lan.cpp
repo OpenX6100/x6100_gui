@@ -119,20 +119,23 @@ static const app_ports_t *g_ports = nullptr;
 // (cat_lan_destruct(): after joining it).
 #define LAN_TX_AUDIO_TIMEOUT std::chrono::seconds(3)
 #define LAN_PTT_TX_WAIT      std::chrono::seconds(2)         // keyed, TX not seen yet
-#define LAN_PTT_TX_GRACE     std::chrono::milliseconds(500)  // TX seen this soon may be the last one's
+#define LAN_PTT_TX_GRACE     std::chrono::milliseconds(500)  // keyed over our last TX: it may still be ending
 #define LAN_REKEY_WINDOW     std::chrono::seconds(1)         // our own TX still ending
 #define LAN_CODEC_LPCM16     0x04                            // wfview: LPCM, 1 channel, 16 bit
 static bool lan_ptt_active  = false;
 static bool lan_ptt_seen_tx = false;
 static bool lan_tx_modem    = false; // the TX keyed from the network is the modem's
+static bool lan_ptt_over_tx = false; // keyed while our last TX was still reported
 static std::chrono::steady_clock::time_point lan_ptt_on_time;
-static std::chrono::steady_clock::time_point lan_ptt_off_time; // our own TX last unkeyed or released
+static std::chrono::steady_clock::time_point lan_ptt_off_time; // the client's last unkey, until RX is seen
 static std::chrono::steady_clock::time_point lan_last_tx_audio;
 // The client's TX audio, from its stream request (txenable): 0 Hz = it sends none
 static uint32_t audio_tx_rate  = 0;
 static uint8_t  audio_tx_codec = 0;
-// The radio's front PTT key was pressed (UI thread); the LAN thread acts on it
+// The radio's front PTT key (UI thread): pressed, for the LAN thread to take
+// over from a network TX, and held, when the network may not key
 static std::atomic<bool> lan_local_ptt{false};
+static std::atomic<bool> lan_local_ptt_held{false};
 
 // The network transmits with the modem, i.e. the codec's audio.
 // 1C 00 01 used to go to set_ptt(), and x6100_control_ptt_set() keys the
@@ -144,9 +147,9 @@ static std::atomic<bool> lan_local_ptt{false};
 // client silent, and the client's voice or digital modes not at all.
 // So a client that sends TX audio (its stream request names a TX rate and
 // LPCM16 mono, see send_capabilities()) keys the modem with 1C 00 01 /
-// 1C 00 00. A client that sends none (TX audio off in wfview, or audio
-// through the radio's USB sound card) keys set_ptt() as before: the radio's
-// mic/line input. Other TX codecs (uLaw, 8 bit, stereo, Opus) would go on the
+// 1C 00 00, and its audio is played only while it transmits. A client that
+// asks for no TX audio (txenable 0; wfview asks whenever the radio offers it)
+// keys set_ptt() as before: the radio's mic/line input. Other TX codecs (uLaw, 8 bit, stereo, Opus) would go on the
 // air as noise: 1C 00 01 answers NG for them. A set_ptt() key has no audio
 // to watch, so only the end of the session releases it (as before). The
 // serial/USB CAT is unchanged (set_ptt). Record mode (x6100_voice_rec) is not set: with it the radio did
@@ -165,9 +168,8 @@ static void lan_tx_off(void) {
 
 static void lan_ptt_release(const char *why) {
     if (!lan_ptt_active) return;
-    lan_ptt_active   = false;
-    lan_ptt_seen_tx  = false;
-    lan_ptt_off_time = std::chrono::steady_clock::now();
+    lan_ptt_active  = false;
+    lan_ptt_seen_tx = false;
     if (!g_ports) return;
     bool tx = !g_ports->radio->is_rx();
     lan_tx_off();
@@ -184,21 +186,30 @@ static bool lan_ptt_write(const uint8_t *civ, size_t len, CivTxPacker &resp, std
     auto now = std::chrono::steady_clock::now();
     resp.set_dst_addr(civ[3]);
     if (civ[6] == 0x01) {
+        // The operator holds the radio's PTT key: theirs, not the network's
+        if (lan_local_ptt_held.load()) {
+            *out = resp.set_ng().get_packet();
+            return true;
+        }
         if (!lan_ptt_active) {
             // Already transmitting for something else (FT8, a voice message,
             // the Bluetooth headset, the microphone): not ours to key, or to
-            // release later. Our own TX may still be ending after an unkey.
+            // release later. Our own TX may still be ending after the
+            // client's unkey (until RX is seen, at most LAN_REKEY_WINDOW).
+            bool rx   = g_ports->radio->is_rx();
             bool ours = lan_ptt_off_time.time_since_epoch().count() != 0 &&
                         now - lan_ptt_off_time < LAN_REKEY_WINDOW;
-            if ((!g_ports->radio->is_rx() && !ours) || (lan_client_tx_audio() && !lan_tx_audio_usable())) {
+            if ((!rx && !ours) || (lan_client_tx_audio() && !lan_tx_audio_usable())) {
                 *out = resp.set_ng().get_packet();
                 return true;
             }
             lan_tx_modem      = lan_client_tx_audio();
             lan_ptt_active    = true;
             lan_ptt_seen_tx   = false;
+            lan_ptt_over_tx   = !rx;
             lan_ptt_on_time   = now;
             lan_last_tx_audio = now;
+            lan_ptt_off_time  = {};
         }
         if (lan_tx_modem)
             g_ports->radio->set_modem(true);
@@ -223,7 +234,11 @@ static bool lan_ptt_write(const uint8_t *civ, size_t len, CivTxPacker &resp, std
 // Poll loop, every <= POLL_TIMEOUT_MS
 static void lan_ptt_watchdog(void) {
     bool key_pressed = lan_local_ptt.exchange(false);
-    if (!lan_ptt_active || !g_ports) return;
+    if (!g_ports) return;
+    // The window for keying over our own ending TX closes once RX is seen
+    if (!lan_ptt_active && lan_ptt_off_time.time_since_epoch().count() != 0 && g_ports->radio->is_rx())
+        lan_ptt_off_time = {};
+    if (!lan_ptt_active) return;
     auto now = std::chrono::steady_clock::now();
     if (key_pressed) {
         // The operator at the radio takes over: the network's modem request
@@ -239,17 +254,19 @@ static void lan_ptt_watchdog(void) {
         return;
     }
     if (!g_ports->radio->is_rx()) {
-        // Right after the key, a TX still reported may be the one before it
-        // (an unkey and a key in quick succession): not counted yet.
-        if (now - lan_ptt_on_time >= LAN_PTT_TX_GRACE) lan_ptt_seen_tx = true;
+        // Keyed over our own TX still reported (an unkey and a key in quick
+        // succession): that TX may be the old one ending, not counted yet.
+        if (!lan_ptt_over_tx || now - lan_ptt_on_time >= LAN_PTT_TX_GRACE) lan_ptt_seen_tx = true;
     } else if (lan_ptt_seen_tx || now - lan_ptt_on_time >= LAN_PTT_TX_WAIT) {
         // Back in RX some other way, or the TX was refused: not ours to
-        // watch any more, or a later microphone PTT would be released. Our
-        // request (modem or PTT) is withdrawn, so it cannot key the radio
-        // again once whatever stopped it clears; in RX that touches no one.
+        // watch any more, or a later microphone PTT would be released. The
+        // modem request is withdrawn, so it cannot key the radio again; a
+        // refused PTT request too (the PTT bit is shared: once the TX was
+        // seen, whatever ended it owns it now).
+        bool refused = !lan_ptt_seen_tx;
         lan_ptt_active  = false;
         lan_ptt_seen_tx = false;
-        lan_tx_off();
+        if (lan_tx_modem || refused) lan_tx_off();
         return;
     }
     // Only a client that sends TX audio: one keying the radio's microphone
@@ -708,10 +725,16 @@ static void handle_conninfo_packet(const uint8_t *buf, size_t len) {
         // sends any.
         uint32_t rate  = in->txenable ? ntohl(in->txsample) : 0;
         uint8_t  codec = in->txenable ? in->txcodec : 0;
-        if ((rate != audio_tx_rate || codec != audio_tx_codec) && lan_ptt_active)
+        bool changed = rate != audio_tx_rate || codec != audio_tx_codec;
+        if (changed && lan_ptt_active)
             lan_ptt_release("TX audio changed");
         audio_tx_rate  = rate;
         audio_tx_codec = codec;
+        if (changed && wfview_player) { // made at the audio handshake: again, at the new rate
+            g_ports->audio->player_release(wfview_player);
+            uint32_t prate = lan_tx_audio_usable() ? audio_tx_rate : (uint32_t)audio_rx_rate;
+            wfview_player  = g_ports->audio->create_player(prate, 1);
+        }
         LV_LOG_INFO("LAN: client TX audio %u Hz, codec 0x%02X%s", (unsigned)audio_tx_rate, audio_tx_codec,
                     lan_client_tx_audio() && !lan_tx_audio_usable() ? " (not supported: no TX)" : "");
     }
@@ -837,14 +860,19 @@ static void process_audio_packet(const uint8_t *buf, size_t len, const sockaddr_
         if (!client_audio_valid) return;
 
         const audio_packet_t *ap = (const audio_packet_t *)buf;
-        if (ap->ident != 0x0080) return;
+        // wfview marks 160-byte parts 0x9781 (icomudpaudio.cpp), others 0x0080
+        if (ap->ident != 0x0080 && ap->ident != 0x9781) return;
 
         uint16_t datalen = ntohs(ap->datalen);
         size_t payload_offset = AUDIO_SIZE;
         if (payload_offset + datalen > len) return;
 
-        if (wfview_player && lan_tx_audio_usable()) {
-            lan_last_tx_audio = std::chrono::steady_clock::now(); // PTT watchdog: audio played
+        if (!lan_tx_audio_usable()) return;
+        lan_last_tx_audio = std::chrono::steady_clock::now(); // PTT watchdog
+        // wfview sends its TX audio all the time: played only while the
+        // network transmits, never into the codec under FT8, a voice message
+        // or the Bluetooth headset, or in RX.
+        if (wfview_player && lan_ptt_active && lan_tx_modem) {
             const int16_t *pcm = (const int16_t *)(buf + payload_offset);
             size_t nsamples = datalen / 2;
             g_ports->audio->player_send(wfview_player, const_cast<int16_t *>(pcm), nsamples);
@@ -1281,8 +1309,9 @@ int cat_lan_init(const app_ports_t *ports) {
     return 0;
 }
 
-void cat_lan_local_ptt(void) {
-    lan_local_ptt.store(true);
+void cat_lan_local_ptt(bool pressed) {
+    lan_local_ptt_held.store(pressed);
+    if (pressed) lan_local_ptt.store(true);
 }
 
 void cat_lan_destruct(void) {
@@ -1326,6 +1355,7 @@ void cat_lan_destruct(void) {
     audio_tx_rate     = 0;
     audio_tx_codec    = 0;
     lan_ptt_off_time  = {};
+    lan_local_ptt_held.store(false);
     auth_state        = ST_LISTENING;
     token             = 0;
     send_seq          = 1;
