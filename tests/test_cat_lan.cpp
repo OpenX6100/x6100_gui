@@ -238,13 +238,13 @@ TEST_CASE("Network CAT: a CI-V frame without data (6 bytes) is answered, as on t
     civ.control(CIV, 0x03);
     civ.replies();
 
-    // The CI-V frames in the replies (FE FE E0 A4 ... FD at the end of each)
+    // The CI-V frames in the replies (FE FE xx A4 ... FD, to any address)
     auto frames = [&civ]() {
         std::vector<std::vector<uint8_t>> out;
         for (auto &p : civ.replies()) {
             if (p.size() <= PING_SIZE + 5) continue;
             const uint8_t *f = p.data() + PING_SIZE;
-            if (f[0] == 0xFE && f[1] == 0xFE && f[2] == 0xE0 && f[3] == 0xA4 && p.back() == 0xFD)
+            if (f[0] == 0xFE && f[1] == 0xFE && f[3] == 0xA4 && p.back() == 0xFD)
                 out.emplace_back(f, f + (p.size() - PING_SIZE));
         }
         return out;
@@ -268,8 +268,10 @@ TEST_CASE("Network CAT: a CI-V frame without data (6 bytes) is answered, as on t
              {0xFE, 0xFE, 0xA4, 0xE0, 0x1A, 0x01},       // no FD
              {0xFE, 0xFE, 0xA4, 0xE0, 0x27, 0x15},       // no FD
              {0x00, 0xFE, 0xA4, 0xE0, 0x03, 0xFD},       // no preamble
-             {0xFE, 0xFE, 0xA4, 0xE0, 0xFB, 0xFD},       // OK echoed back
-             {0xFE, 0xFE, 0xA4, 0xE0, 0xFA, 0xFD},       // NG
+             {0xFE, 0xFE, 0xA4, 0xE0, 0xFB, 0xFD},       // OK from the client
+             {0xFE, 0xFE, 0xA4, 0xE0, 0xFA, 0xFD},       // NG from the client
+             {0xFE, 0xFE, 0xE0, 0xA4, 0xFB, 0xFD},       // the radio's OK echoed back
+             {0xFE, 0xFE, 0xE0, 0xA4, 0xFA, 0xFD},       // the radio's NG echoed back
              {0xFE, 0xFE, 0xE0, 0xA4, 0x11, 0x00, 0xFD}}) { // the radio's own answer echoed back
         civ.civ_frame(bad);
         CHECK(frames().empty());
