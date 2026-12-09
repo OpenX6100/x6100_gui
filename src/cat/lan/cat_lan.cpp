@@ -176,7 +176,9 @@ static void lan_ptt_release(const char *why) {
 // frame of the payload, as process_civ_message() reads it: an unkey sent
 // together with another command must not fall through to set_ptt().
 static bool lan_ptt_write(const uint8_t *civ, size_t len, CivTxPacker &resp, std::string_view *out) {
-    if (len < 8 || civ[0] != 0xFE || civ[1] != 0xFE || civ[4] != 0x1C || civ[5] != 0x00 || civ[7] != 0xFD)
+    // As handle_ctl_ptt_x1c() reads it (command at [4], state at [6]), so
+    // no 1C 00 set reaches set_ptt() unseen
+    if (len < 8 || civ[4] != 0x1C || civ[5] != 0x00)
         return false;
     auto now = std::chrono::steady_clock::now();
     resp.set_dst_addr(civ[3]);
@@ -235,23 +237,25 @@ static void lan_ptt_watchdog(void) {
         LV_LOG_WARN("LAN: PTT key pressed on the radio, network TX released");
         return;
     }
-    // A key of the radio's microphone (set_ptt(), no TX audio) is not
-    // watched: it stays the client's until its 1C 00 00 or the end of its
-    // session, exactly as every network key was before network TX audio.
-    if (!lan_tx_modem) return;
     bool rx = g_ports->radio->is_rx();
     if (!rx) {
         lan_ptt_seen_tx = true;
     } else if (lan_ptt_seen_tx || now - lan_ptt_on_time >= LAN_PTT_TX_WAIT) {
         // Back in RX some other way, or the TX was refused: not ours to
         // watch any more, or a later microphone PTT would be released. The
-        // modem request is withdrawn, so it cannot key the radio again.
-        LV_LOG_WARN("LAN: network TX %s, modem request withdrawn",
-                    lan_ptt_seen_tx ? "ended on the radio" : "refused");
-        lan_ptt_release("TX ended on the radio, or refused");
+        // modem request is withdrawn, so it cannot key the radio again, and
+        // a refused PTT request; a PTT once seen in TX was ended by whoever
+        // else holds that shared bit, which is theirs now.
+        bool refused = !lan_ptt_seen_tx;
+        LV_LOG_WARN("LAN: network TX %s", refused ? "refused" : "ended on the radio");
+        lan_ptt_active  = false;
+        lan_ptt_seen_tx = false;
+        if (lan_tx_modem || refused) lan_tx_off();
         return;
     }
-    if (now - lan_last_tx_audio >= LAN_TX_AUDIO_TIMEOUT)
+    // Only the modem's TX has audio to watch: a key of the radio's microphone
+    // (no TX audio) is released by its 1C 00 00 or the end of the session
+    if (lan_tx_modem && now - lan_last_tx_audio >= LAN_TX_AUDIO_TIMEOUT)
         lan_ptt_release("TX audio stopped for 3 s");
 }
 

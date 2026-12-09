@@ -674,6 +674,7 @@ TEST_CASE("Network CAT: TX from the network in the other cases", "[cat][lan]") {
         REQUIRE(radio_tx);
         tx_slow_off = true;            // the unkey isn't reported yet
         st.civ.ptt_off_frame();
+        CHECK(ptt_answer(st.civ) == 0xFB);
         st.civ.ptt_on_frame();
         CHECK(ptt_answer(st.civ) == 0xFA);
         int keys = ptt_on;
