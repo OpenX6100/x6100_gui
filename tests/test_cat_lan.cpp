@@ -238,16 +238,41 @@ TEST_CASE("Network CAT: a CI-V frame without data (6 bytes) is answered, as on t
     civ.control(CIV, 0x03);
     civ.replies();
 
-    // 11: read the attenuator -> FE FE E0 A4 11 xx FD
+    // The CI-V frames in the replies (FE FE E0 A4 ... FD at the end of each)
+    auto frames = [&civ]() {
+        std::vector<std::vector<uint8_t>> out;
+        for (auto &p : civ.replies()) {
+            if (p.size() <= PING_SIZE + 5) continue;
+            const uint8_t *f = p.data() + PING_SIZE;
+            if (f[0] == 0xFE && f[1] == 0xFE && f[2] == 0xE0 && f[3] == 0xA4 && p.back() == 0xFD)
+                out.emplace_back(f, p.data() + p.size());
+        }
+        return out;
+    };
+
+    // 11: read the attenuator -> FE FE E0 A4 11 00 FD (off on a fresh database)
     civ.civ_frame({0xFE, 0xFE, 0xA4, 0xE0, 0x11, 0xFD});
-    bool answered = false;
-    for (auto &p : civ.replies()) {
-        if (p.size() < PING_SIZE + 7) continue;
-        const uint8_t *f = p.data() + p.size() - 7;
-        if (f[0] == 0xFE && f[1] == 0xFE && f[2] == 0xE0 && f[3] == 0xA4 && f[4] == 0x11 && f[6] == 0xFD)
-            answered = true;
+    auto r = frames();
+    REQUIRE(r.size() == 1);
+    CHECK(r[0] == std::vector<uint8_t>({0xFE, 0xFE, 0xE0, 0xA4, 0x11, 0x00, 0xFD}));
+
+    // Every 6-byte command the serial port answers gets an answer here too
+    for (uint8_t cmd : {0x03, 0x04, 0x07, 0x0F, 0x10, 0x11}) {
+        civ.civ_frame({0xFE, 0xFE, 0xA4, 0xE0, cmd, 0xFD});
+        CHECK(frames().size() == 1);
     }
-    CHECK(answered);
+
+    // Not a whole frame, or an answer rather than a command: no answer, and
+    // nothing read past the data (1A 01 without FD used to read an empty view)
+    for (const std::vector<uint8_t> &bad : std::vector<std::vector<uint8_t>>{
+             {0xFE, 0xFE, 0xA4, 0xE0, 0x1A, 0x01},       // no FD
+             {0xFE, 0xFE, 0xA4, 0xE0, 0x27, 0x15},       // no FD
+             {0x00, 0xFE, 0xA4, 0xE0, 0x03, 0xFD},       // no preamble
+             {0xFE, 0xFE, 0xA4, 0xE0, 0xFB, 0xFD},       // OK echoed back
+             {0xFE, 0xFE, 0xA4, 0xE0, 0xFA, 0xFD}}) {    // NG
+        civ.civ_frame(bad);
+        CHECK(frames().empty());
+    }
 
     ctrl.control(CONTROL, CTL_TYPE_CLOSE);
     settle();
