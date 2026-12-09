@@ -783,16 +783,29 @@ static void process_civ_packet(const uint8_t *buf, size_t len, const sockaddr_in
                 // reads 03, 04, 07, 0F, 10 and 11. They used to be dropped
                 // here (minimum 7) with no answer, while the serial CAT
                 // (cat.cpp) answers anything longer than 5 bytes.
-                // A whole frame only: FE FE at the start and FD at the end,
-                // as the serial CAT cuts them. Without the FD check a 6-byte
-                // payload such as FE FE A4 E0 1A 01 reached a handler's write
-                // branch with no data (an empty view read at [0]). OK and NG
-                // (FB/FA) are answers, not commands: answering them with NG
-                // could loop with a client that does the same.
+                // A whole frame only, cut as the serial CAT cuts it (cat.cpp,
+                // feed()): extra FE preamble bytes skipped, the frame ends at
+                // the first FD after the header, the rest is ignored. Without
+                // an FD a 6-byte payload such as FE FE A4 E0 1A 01 reached a
+                // handler's write branch with no data (an empty view read at
+                // [0]). Answers are not commands: OK and NG (FB/FA), and
+                // anything from our own address (the radio's answers echoed
+                // back), so nothing can loop with a client that echoes.
                 const uint8_t *civ_payload = buf + payload_offset;
+                if (payload_offset + civ_dlen <= len) {
+                    while (civ_dlen > 2 && civ_payload[0] == FRAME_PRE && civ_payload[1] == FRAME_PRE &&
+                           civ_payload[2] == FRAME_PRE) {
+                        civ_payload++;
+                        civ_dlen--;
+                    }
+                    if (civ_dlen > FRAME_ADD_LEN) {
+                        const void *end = memchr(civ_payload + FRAME_ADD_LEN, FRAME_END, civ_dlen - FRAME_ADD_LEN);
+                        if (end) civ_dlen = (uint16_t)((const uint8_t *)end - civ_payload + 1);
+                    }
+                }
                 if (payload_offset + civ_dlen <= len && civ_dlen >= FRAME_ADD_LEN + 1 &&
                     civ_payload[0] == FRAME_PRE && civ_payload[1] == FRAME_PRE &&
-                    civ_payload[civ_dlen - 1] == FRAME_END &&
+                    civ_payload[civ_dlen - 1] == FRAME_END && civ_payload[3] != LOCAL_ADDRESS &&
                     civ_payload[4] != CIV_CODE_OK && civ_payload[4] != CIV_CODE_NG) {
                     CivPacketView req(civ_payload, civ_dlen);
                     auto resp = process_civ_message(req, resp_packer);
