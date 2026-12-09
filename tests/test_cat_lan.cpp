@@ -666,7 +666,7 @@ TEST_CASE("Network CAT: TX from the network in the other cases", "[cat][lan]") {
         settle();
     }
 
-    SECTION("unkey and key again at once, the BASE still reporting the old TX: the new TX stays") {
+    SECTION("unkey and key again while the BASE still reports the old TX: NG, then keyed once it reports RX") {
         Station st(0x1100);
         st.civ.ptt_on_frame();
         st.audio.audio_data();
@@ -674,19 +674,16 @@ TEST_CASE("Network CAT: TX from the network in the other cases", "[cat][lan]") {
         REQUIRE(radio_tx);
         tx_slow_off = true;            // the unkey isn't reported yet
         st.civ.ptt_off_frame();
-        st.civ.ptt_on_frame();         // radio still "in TX": our own, so not refused
-        CHECK(ptt_answer(st.civ) == 0xFB);
-        int offs = ptt_off;
-        st.audio.audio_data();
-        wait_ms(100);
-        radio_tx = false;              // the old TX's end, reported late
-        st.audio.audio_data();
-        wait_ms(100);
-        radio_tx = true;               // and the new one
-        send_audio_for(st.audio, 2400);
-        CHECK(radio_tx);
-        CHECK(ptt_off == offs);        // not cancelled by the watchdog
+        st.civ.ptt_on_frame();
+        CHECK(ptt_answer(st.civ) == 0xFA);
+        int keys = ptt_on;
+        radio_tx = false;              // the old TX's end, reported
         tx_slow_off = false;
+        st.civ.ptt_on_frame();
+        CHECK(ptt_answer(st.civ) == 0xFB);
+        CHECK(ptt_on == keys + 1);
+        send_audio_for(st.audio, 1000);
+        CHECK(radio_tx);
         st.ctrl.control(CONTROL, CTL_TYPE_CLOSE);
         settle();
     }

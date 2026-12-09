@@ -119,15 +119,11 @@ static const app_ports_t *g_ports = nullptr;
 // (cat_lan_destruct(): after joining it).
 #define LAN_TX_AUDIO_TIMEOUT std::chrono::seconds(3)
 #define LAN_PTT_TX_WAIT      std::chrono::seconds(2)         // keyed, TX not seen yet
-#define LAN_PTT_OVER_TX_MAX  std::chrono::milliseconds(500)  // keyed over our last TX: no RX seen, it is ours
-#define LAN_REKEY_WINDOW     std::chrono::seconds(1)         // our own TX still ending
 #define LAN_CODEC_LPCM16     0x04                            // wfview: LPCM, 1 channel, 16 bit
 static bool lan_ptt_active  = false;
 static bool lan_ptt_seen_tx = false;
 static bool lan_tx_modem    = false; // the TX keyed from the network is the modem's
-static bool lan_ptt_over_tx = false; // keyed while our last TX was still reported
 static std::chrono::steady_clock::time_point lan_ptt_on_time;
-static std::chrono::steady_clock::time_point lan_ptt_off_time; // the client's last unkey, until RX is seen
 static std::chrono::steady_clock::time_point lan_last_tx_audio;
 // The client's TX audio, from its stream request (txenable): 0 Hz = it sends none
 static uint32_t audio_tx_rate  = 0;
@@ -188,22 +184,18 @@ static bool lan_ptt_write(const uint8_t *civ, size_t len, CivTxPacker &resp, std
         if (!lan_ptt_active) {
             // Already transmitting for something else (FT8, a voice message,
             // the Bluetooth headset, the microphone): not ours to key, or to
-            // release later. Our own TX may still be ending after the
-            // client's unkey (until RX is seen, at most LAN_REKEY_WINDOW).
-            bool rx   = g_ports->radio->is_rx();
-            bool ours = lan_ptt_off_time.time_since_epoch().count() != 0 &&
-                        now - lan_ptt_off_time < LAN_REKEY_WINDOW;
-            if ((!rx && !ours) || (lan_client_tx_audio() && !lan_tx_audio_usable())) {
+            // release later. That includes our own last TX until the BASE
+            // reports its end: a re-key in those few tens of ms gets NG, and
+            // the client keys again.
+            if (!g_ports->radio->is_rx() || (lan_client_tx_audio() && !lan_tx_audio_usable())) {
                 *out = resp.set_ng().get_packet();
                 return true;
             }
             lan_tx_modem      = lan_client_tx_audio();
             lan_ptt_active    = true;
             lan_ptt_seen_tx   = false;
-            lan_ptt_over_tx   = !rx;
             lan_ptt_on_time   = now;
             lan_last_tx_audio = now;
-            lan_ptt_off_time  = {};
         }
         if (lan_tx_modem)
             g_ports->radio->set_modem(true);
@@ -214,9 +206,8 @@ static bool lan_ptt_write(const uint8_t *civ, size_t len, CivTxPacker &resp, std
         // TX ended some other way, the key may now be the operator's.
         if (lan_ptt_active) {
             lan_tx_off();
-            lan_ptt_active   = false;
-            lan_ptt_seen_tx  = false;
-            lan_ptt_off_time = now;
+            lan_ptt_active  = false;
+            lan_ptt_seen_tx = false;
         }
     } else {
         return false; // not 00/01: the CI-V processor answers it
@@ -229,9 +220,6 @@ static bool lan_ptt_write(const uint8_t *civ, size_t len, CivTxPacker &resp, std
 static void lan_ptt_watchdog(void) {
     bool key_pressed = lan_local_ptt.exchange(false);
     if (!g_ports) return;
-    // The window for keying over our own ending TX closes once RX is seen
-    if (!lan_ptt_active && lan_ptt_off_time.time_since_epoch().count() != 0 && g_ports->radio->is_rx())
-        lan_ptt_off_time = {};
     if (!lan_ptt_active) return;
     auto now = std::chrono::steady_clock::now();
     if (key_pressed) {
@@ -252,18 +240,7 @@ static void lan_ptt_watchdog(void) {
     // session, exactly as every network key was before network TX audio.
     if (!lan_tx_modem) return;
     bool rx = g_ports->radio->is_rx();
-    if (lan_ptt_over_tx) {
-        // Keyed over our own TX still reported (an unkey and a key in quick
-        // succession): the first RX is that TX's end, and ours starts after.
-        // No RX within LAN_PTT_OVER_TX_MAX: the TX went on, and it is ours.
-        if (rx) {
-            lan_ptt_over_tx = false;
-            lan_ptt_on_time = now;
-        } else if (now - lan_ptt_on_time >= LAN_PTT_OVER_TX_MAX) {
-            lan_ptt_over_tx = false;
-            lan_ptt_seen_tx = true;
-        }
-    } else if (!rx) {
+    if (!rx) {
         lan_ptt_seen_tx = true;
     } else if (lan_ptt_seen_tx || now - lan_ptt_on_time >= LAN_PTT_TX_WAIT) {
         // Back in RX some other way, or the TX was refused: not ours to
@@ -1357,7 +1334,6 @@ void cat_lan_destruct(void) {
     client_audio_valid = false;
     audio_tx_rate     = 0;
     audio_tx_codec    = 0;
-    lan_ptt_off_time  = {};
     auth_state        = ST_LISTENING;
     token             = 0;
     send_seq          = 1;
