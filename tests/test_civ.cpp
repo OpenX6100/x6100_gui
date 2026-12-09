@@ -29,10 +29,8 @@ bool fake_tx_info_refresh(uint8_t *, float *alc, float *pwr, float *vswr) {
 }
 
 float fake_s_meter_get_raw_db() { return -73.0f; }
-bool    fake_rx = true;          // false: the radio transmitting (or tuning)
-int     fake_ptt_calls = 0;
-bool    fake_is_rx() { return fake_rx; }
-void    fake_set_ptt(bool) { fake_ptt_calls++; }
+bool    fake_is_rx() { return true; }
+void    fake_set_ptt(bool) {}
 
 const radio_port_t test_radio_port = {
     .is_rx = &fake_is_rx,
@@ -838,18 +836,44 @@ TEST_CASE("1C 01 02 (start tuning) and other values are NG and change nothing", 
     REQUIRE(mgr.p_atu_enabled.get() == 1);
 }
 
+// A radio for the 1C 01 tests: RX or TX as set, counting PTT and modem keyings
+namespace {
+bool atu_rx = true;
+int  atu_keyings = 0;
+bool atu_is_rx() { return atu_rx; }
+void atu_key(bool) { atu_keyings++; }
+const radio_port_t atu_radio_port = {
+    .is_rx = &atu_is_rx,
+    .set_ptt = &atu_key,
+    .set_freq = nullptr,
+    .set_modem = &atu_key,
+    .set_pwr = nullptr,
+};
+const app_ports_t atu_ports = {
+    .radio = &atu_radio_port,
+    .telemetry = test_ports.telemetry,
+    .audio = nullptr,
+    .dsp_audio = nullptr,
+};
+// civ_set_ports() for one test, back to test_ports after it
+struct AtuPortsGuard {
+    AtuPortsGuard() { atu_rx = true; civ_set_ports(&atu_ports); }
+    ~AtuPortsGuard() { civ_set_ports(&test_ports); }
+};
+} // namespace
+
 TEST_CASE("1C 01 never keys the radio", "[cat]") {
     TestDbGuard db;
     SettingsManager mgr;
     init_band_5(db, mgr);
     cfg_set_instance(&mgr);
+    AtuPortsGuard ports_guard;
 
-    int calls = fake_ptt_calls;
     for (uint8_t v : {0x00, 0x01, 0x02, 0x03, 0xFF}) {
         civ_run(ci_v_frame(0x1C, {0x01, v}));
     }
     civ_run(ci_v_frame(0x1C, {0x01}));
-    REQUIRE(fake_ptt_calls == calls);
+    REQUIRE(atu_keyings == 0);
 }
 
 TEST_CASE("1C 01 writes are NG while the radio transmits or tunes; reading still works", "[cat]") {
@@ -857,9 +881,10 @@ TEST_CASE("1C 01 writes are NG while the radio transmits or tunes; reading still
     SettingsManager mgr;
     init_band_5(db, mgr);
     cfg_set_instance(&mgr);
+    AtuPortsGuard ports_guard;
 
     mgr.p_atu_enabled.set(1);
-    fake_rx = false;
+    atu_rx = false;
     const std::vector<uint8_t> ng = {0xFE, 0xFE, 0xE0, LOCAL_ADDRESS, CODE_NG, 0xFD};
     CHECK(civ_run(ci_v_frame(0x1C, {0x01, 0x00})) == ng);
     CHECK(civ_run(ci_v_frame(0x1C, {0x01, 0x01})) == ng);
@@ -867,7 +892,6 @@ TEST_CASE("1C 01 writes are NG while the radio transmits or tunes; reading still
     CHECK(civ_run(ci_v_frame(0x1C, {0x01})) == std::vector<uint8_t>({
         0xFE, 0xFE, 0xE0, LOCAL_ADDRESS, 0x1C, 0x01, 0x01, 0xFD
     }));
-    fake_rx = true;
 }
 
 TEST_CASE("1C 00 (PTT) read is unchanged by 1C 01", "[cat]") {
