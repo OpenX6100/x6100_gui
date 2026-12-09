@@ -933,7 +933,8 @@ std::string_view handle_ctl_ptt_x1c(const CivPacketView &request, CivTxPacker &r
     // whose observers tell the BASE, load the tuning memory for the antenna
     // and frequency, and redraw the label.  The key's voice and message stay
     // with the key, as for the other CAT writes.  Never transmits: 02 (start
-    // tuning, the key's long press) is not supported and answers NG.
+    // tuning, the key's long press) is not supported and answers NG.  A write
+    // while the radio transmits or tunes answers NG too.
     if ((data_size >= 1) && (request.get_subcommand() == 0x01)) {
         if (data_size == 1) {
             return resp.set_command(request.get_command()).set_subcommand(0x01)
@@ -941,7 +942,10 @@ std::string_view handle_ctl_ptt_x1c(const CivPacketView &request, CivTxPacker &r
         }
         if (data_size == 2) {
             uint8_t v = static_cast<uint8_t>(request.get_command_data()[1]);
-            if (v == 0 || v == 1) {
+            // Only in RX: switching the tuner (and loading its memory) with
+            // power on, or in the middle of a tune (is_rx() is false from
+            // ATU_START to the end of the tune), is not for a remote program.
+            if ((v == 0 || v == 1) && g_ports->radio->is_rx()) {
                 cfg.atu_enabled()->set(v);
                 return resp.set_ok().get_packet();
             }
