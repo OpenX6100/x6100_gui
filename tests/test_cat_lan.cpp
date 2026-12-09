@@ -37,6 +37,7 @@ std::atomic<int>  mic_ptt_on{0};  // set_ptt(true): the radio's microphone
 std::atomic<int>  audio_sent{0};
 std::atomic<bool> radio_tx{false};  // the radio transmitting
 std::atomic<bool> tx_follows{false}; // keying the fake radio puts it in TX
+std::atomic<bool> tx_slow_off{false}; // unkeying it leaves radio_tx alone (the BASE reports RX later)
 
 bool  fake_is_rx() { return !radio_tx; }
 void  fake_set_ptt(bool on) {
@@ -47,7 +48,7 @@ void  fake_set_ptt(bool on) {
 // radio's microphone
 void  fake_set_modem(bool on) {
     if (on) ptt_on++; else ptt_off++;
-    if (tx_follows) radio_tx = on;
+    if (tx_follows && (on || !tx_slow_off)) radio_tx = on;
 }
 bool  fake_tx_info(uint8_t *, float *alc, float *pwr, float *vswr) { *alc = 0; *pwr = 0; *vswr = 1; return false; }
 float fake_s_meter() { return -73.0f; }
@@ -187,6 +188,7 @@ struct Client {
         p.sentid   = id;
         p.rxcodec  = 0x04;
         p.rxsample = htonl(16000);
+        p.txenable = txrate ? 1 : 0;  // wfview: 1 only when it sends TX audio
         p.txcodec  = txcodec;
         p.txsample = htonl(txrate);
         send(CONTROL, &p, sizeof(p));
@@ -664,22 +666,66 @@ TEST_CASE("Network CAT: TX from the network in the other cases", "[cat][lan]") {
         settle();
     }
 
-    SECTION("unkey and key again at once: the new TX stays") {
+    SECTION("unkey and key again at once, the BASE still reporting the old TX: the new TX stays") {
         Station st(0x1100);
         st.civ.ptt_on_frame();
         st.audio.audio_data();
         settle();
         REQUIRE(radio_tx);
+        tx_slow_off = true;            // the unkey isn't reported yet
         st.civ.ptt_off_frame();
-        st.civ.ptt_on_frame();
+        st.civ.ptt_on_frame();         // radio still "in TX": our own, so not refused
         CHECK(ptt_answer(st.civ) == 0xFB);
-        send_audio_for(st.audio, 1000);
+        int offs = ptt_off;
+        st.audio.audio_data();
+        wait_ms(100);
+        radio_tx = false;              // the old TX's end, reported late
+        st.audio.audio_data();
+        wait_ms(100);
+        radio_tx = true;               // and the new one
+        send_audio_for(st.audio, 2400);
         CHECK(radio_tx);
+        CHECK(ptt_off == offs);        // not cancelled by the watchdog
+        tx_slow_off = false;
         st.ctrl.control(CONTROL, CTL_TYPE_CLOSE);
         settle();
     }
 
-    tx_follows = false;
-    radio_tx   = false;
+    SECTION("after the PTT key took over, the client's unkey and key don't touch the operator's TX") {
+        Station st(0x1200);
+        st.civ.ptt_on_frame();
+        st.audio.audio_data();
+        settle();
+        REQUIRE(radio_tx);
+        cat_lan_local_ptt();
+        settle();
+        radio_tx = true;               // the operator holds the key
+        int offs = ptt_off, keys = ptt_on, mics = mic_ptt_on;
+        st.civ.ptt_off_frame();
+        CHECK(ptt_answer(st.civ) == 0xFB);
+        CHECK(ptt_off == offs);        // the operator's PTT is left alone
+        st.civ.ptt_on_frame();
+        CHECK(ptt_answer(st.civ) == 0xFA); // the radio is in TX, not for the network
+        CHECK(ptt_on == keys);
+        CHECK(mic_ptt_on == mics);
+        radio_tx = false;
+        st.ctrl.control(CONTROL, CTL_TYPE_CLOSE);
+        settle();
+    }
+
+    SECTION("a client that leaves TX audio off (txenable 0) keys the microphone") {
+        Station st(0x1300, 0);
+        int mics = mic_ptt_on;
+        st.civ.ptt_on_frame();
+        CHECK(ptt_answer(st.civ) == 0xFB);
+        CHECK(mic_ptt_on == mics + 1);
+        st.ctrl.control(CONTROL, CTL_TYPE_CLOSE);
+        settle();
+        CHECK_FALSE(radio_tx);
+    }
+
+    tx_follows  = false;
+    tx_slow_off = false;
+    radio_tx    = false;
     cat_lan_destruct();
 }

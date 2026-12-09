@@ -126,12 +126,12 @@ static bool lan_ptt_active  = false;
 static bool lan_ptt_seen_tx = false;
 static bool lan_tx_modem    = false; // the TX keyed from the network is the modem's
 static std::chrono::steady_clock::time_point lan_ptt_on_time;
-static std::chrono::steady_clock::time_point lan_ptt_off_time; // our last unkey or release
+static std::chrono::steady_clock::time_point lan_ptt_off_time; // our own TX last unkeyed or released
 static std::chrono::steady_clock::time_point lan_last_tx_audio;
-// The client's TX audio, from its stream request: 0 Hz = it sends none
+// The client's TX audio, from its stream request (txenable): 0 Hz = it sends none
 static uint32_t audio_tx_rate  = 0;
 static uint8_t  audio_tx_codec = 0;
-// The radio's PTT key was pressed (UI thread); the LAN thread acts on it
+// The radio's front PTT key was pressed (UI thread); the LAN thread acts on it
 static std::atomic<bool> lan_local_ptt{false};
 
 // The network transmits with the modem, i.e. the codec's audio.
@@ -147,8 +147,9 @@ static std::atomic<bool> lan_local_ptt{false};
 // 1C 00 00. A client that sends none (TX audio off in wfview, or audio
 // through the radio's USB sound card) keys set_ptt() as before: the radio's
 // mic/line input. Other TX codecs (uLaw, 8 bit, stereo, Opus) would go on the
-// air as noise: 1C 00 01 answers NG for them. The serial/USB CAT is unchanged
-// (set_ptt). Record mode (x6100_voice_rec) is not set: with it the radio did
+// air as noise: 1C 00 01 answers NG for them. A set_ptt() key has no audio
+// to watch, so only the end of the session releases it (as before). The
+// serial/USB CAT is unchanged (set_ptt). Record mode (x6100_voice_rec) is not set: with it the radio did
 // not go into TX (bt_audio.c).
 static bool lan_client_tx_audio(void) { return audio_tx_rate > 0; }
 static bool lan_tx_audio_usable(void) { return audio_tx_rate > 0 && audio_tx_codec == LAN_CODEC_LPCM16; }
@@ -204,10 +205,14 @@ static bool lan_ptt_write(const uint8_t *civ, size_t len, CivTxPacker &resp, std
         else
             g_ports->radio->set_ptt(true);
     } else if (civ[6] == 0x00) {
-        lan_tx_off();
-        lan_ptt_active   = false;
-        lan_ptt_seen_tx  = false;
-        lan_ptt_off_time = now;
+        // Only our own TX: after the radio's PTT key took over, or once the
+        // TX ended some other way, the key may now be the operator's.
+        if (lan_ptt_active) {
+            lan_tx_off();
+            lan_ptt_active   = false;
+            lan_ptt_seen_tx  = false;
+            lan_ptt_off_time = now;
+        }
     } else {
         return false; // not 00/01: the CI-V processor answers it
     }
@@ -230,7 +235,6 @@ static void lan_ptt_watchdog(void) {
         }
         lan_ptt_active   = false;
         lan_ptt_seen_tx  = false;
-        lan_ptt_off_time = now;
         LV_LOG_WARN("LAN: PTT key pressed on the radio, network TX released");
         return;
     }
@@ -240,15 +244,12 @@ static void lan_ptt_watchdog(void) {
         if (now - lan_ptt_on_time >= LAN_PTT_TX_GRACE) lan_ptt_seen_tx = true;
     } else if (lan_ptt_seen_tx || now - lan_ptt_on_time >= LAN_PTT_TX_WAIT) {
         // Back in RX some other way, or the TX was refused: not ours to
-        // watch any more, or a later microphone PTT would be released. The
-        // modem request is withdrawn too, so it cannot key the radio again.
-        lan_ptt_active   = false;
-        lan_ptt_seen_tx  = false;
-        lan_ptt_off_time = now;
-        if (lan_tx_modem) {
-            lan_tx_modem = false;
-            g_ports->radio->set_modem(false);
-        }
+        // watch any more, or a later microphone PTT would be released. Our
+        // request (modem or PTT) is withdrawn, so it cannot key the radio
+        // again once whatever stopped it clears; in RX that touches no one.
+        lan_ptt_active  = false;
+        lan_ptt_seen_tx = false;
+        lan_tx_off();
         return;
     }
     // Only a client that sends TX audio: one keying the radio's microphone
@@ -356,6 +357,8 @@ static void end_session(void) {
     // timeout, a new are-you-there or login)
     lan_ptt_release("session ended");
     cleanup_audio();
+    audio_tx_rate  = 0;  // the next session says its own
+    audio_tx_codec = 0;
     client_civ_valid = false;
     scope_streamer_set_notify(nullptr);
     send_queue.clear();
@@ -700,9 +703,15 @@ static void handle_conninfo_packet(const uint8_t *buf, size_t len) {
             audio_rx_rate = (int)ntohl(in->rxsample);
             LV_LOG_INFO("LAN: client requests audio rx rate %d Hz", audio_rx_rate);
         }
-        // Its TX audio (0 Hz: none): the player plays it at this rate
-        audio_tx_rate  = ntohl(in->txsample);
-        audio_tx_codec = in->txcodec;
+        // Its TX audio (0 Hz: none): the player plays it at this rate. wfview
+        // fills txsample even with TX audio off: txenable says whether it
+        // sends any.
+        uint32_t rate  = in->txenable ? ntohl(in->txsample) : 0;
+        uint8_t  codec = in->txenable ? in->txcodec : 0;
+        if ((rate != audio_tx_rate || codec != audio_tx_codec) && lan_ptt_active)
+            lan_ptt_release("TX audio changed");
+        audio_tx_rate  = rate;
+        audio_tx_codec = codec;
         LV_LOG_INFO("LAN: client TX audio %u Hz, codec 0x%02X%s", (unsigned)audio_tx_rate, audio_tx_codec,
                     lan_client_tx_audio() && !lan_tx_audio_usable() ? " (not supported: no TX)" : "");
     }
@@ -834,9 +843,8 @@ static void process_audio_packet(const uint8_t *buf, size_t len, const sockaddr_
         size_t payload_offset = AUDIO_SIZE;
         if (payload_offset + datalen > len) return;
 
-        lan_last_tx_audio = std::chrono::steady_clock::now(); // PTT watchdog
-
         if (wfview_player && lan_tx_audio_usable()) {
+            lan_last_tx_audio = std::chrono::steady_clock::now(); // PTT watchdog: audio played
             const int16_t *pcm = (const int16_t *)(buf + payload_offset);
             size_t nsamples = datalen / 2;
             g_ports->audio->player_send(wfview_player, const_cast<int16_t *>(pcm), nsamples);
