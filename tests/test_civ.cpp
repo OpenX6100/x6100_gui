@@ -857,12 +857,12 @@ const app_ports_t atu_ports = {
 };
 // civ_set_ports() for one test, back to test_ports after it
 struct AtuPortsGuard {
-    AtuPortsGuard() { atu_rx = true; civ_set_ports(&atu_ports); }
+    AtuPortsGuard() { atu_rx = true; atu_keyings = 0; civ_set_ports(&atu_ports); }
     ~AtuPortsGuard() { civ_set_ports(&test_ports); }
 };
 } // namespace
 
-TEST_CASE("1C 01 never keys the radio", "[cat]") {
+TEST_CASE("1C 01 never calls PTT or modem", "[cat]") {
     TestDbGuard db;
     SettingsManager mgr;
     init_band_5(db, mgr);

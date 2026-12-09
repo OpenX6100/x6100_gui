@@ -929,7 +929,8 @@ std::string_view handle_ctl_ptt_x1c(const CivPacketView &request, CivTxPacker &r
         }
     }
     // 1C 01: the ATU on or off, as a short press of the radio's ATU key
-    // (toggle_atu_enabled() in main_screen.c): the same global parameter,
+    // (toggle_atu_enabled() in main_screen.c), but only in RX (the key works
+    // any time): the same global parameter,
     // whose observers tell the BASE, load the tuning memory for the antenna
     // and frequency, and redraw the label.  The key's voice and message stay
     // with the key, as for the other CAT writes.  Never transmits: 02 (start
@@ -945,6 +946,8 @@ std::string_view handle_ctl_ptt_x1c(const CivPacketView &request, CivTxPacker &r
             // Only in RX: switching the tuner (and loading its memory) with
             // power on, or in the middle of a tune (is_rx() is false from
             // ATU_START to the end of the tune), is not for a remote program.
+            // is_rx() follows what the BASE reports, so a key commanded in
+            // the same few milliseconds is not seen yet.
             if ((v == 0 || v == 1) && g_ports->radio->is_rx()) {
                 cfg.atu_enabled()->set(v);
                 return resp.set_ok().get_packet();
