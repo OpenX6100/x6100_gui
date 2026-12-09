@@ -658,7 +658,7 @@ static std::vector<uint8_t> vendor_answer(const std::vector<uint8_t> &data) {
 static const std::vector<uint8_t> VENDOR_OK = {0xFE, 0xFE, 0xE0, LOCAL_ADDRESS, CODE_OK, 0xFD};
 static const std::vector<uint8_t> VENDOR_NG = {0xFE, 0xFE, 0xE0, LOCAL_ADDRESS, CODE_NG, 0xFD};
 
-TEST_CASE("7E without a subcommand, or an unknown one, is NG", "[cat]") {
+TEST_CASE("7E without a subcommand or with an unknown one is NG", "[cat]") {
     TestDbGuard db;
     SettingsManager mgr;
     init_band_5(db, mgr);
@@ -698,6 +698,32 @@ TEST_CASE("7E 01 with bad edges is NG and changes nothing", "[cat]") {
     REQUIRE(vendor_run({0x01}) == vendor_answer({0x01, 0x01, 0x00, 0x25, 0x00}));
 }
 
+TEST_CASE("7E 01 in CW sets the width from the high edge", "[cat]") {
+    TestDbGuard db;
+    SettingsManager mgr;
+    init_band_5(db, mgr);
+    cfg_set_instance(&mgr);
+    mgr.cp_cur_mode.set(x6100_mode_cw);
+    mgr.p_key_tone.set(700);
+
+    REQUIRE(vendor_run({0x01, 0x04, 0x50, 0x09, 0x50}) == VENDOR_OK);  // 450-950
+    REQUIRE(vendor_run({0x01}) == vendor_answer({0x01, 0x04, 0x50, 0x09, 0x50}));
+
+    // edges not symmetric: the high edge wins, 2 x (1000 - 700) = 600 wide
+    REQUIRE(vendor_run({0x01, 0x01, 0x00, 0x10, 0x00}) == VENDOR_OK);  // 100-1000
+    REQUIRE(vendor_run({0x01}) == vendor_answer({0x01, 0x04, 0x00, 0x10, 0x00}));
+
+    // was FB and a filter about 1 Hz wide: a high edge below the key tone
+    REQUIRE(vendor_run({0x01, 0x01, 0x00, 0x05, 0x00}) == VENDOR_NG);  // 100-500
+    REQUIRE(vendor_run({0x01, 0x08, 0x50, 0x12, 0x00}) == VENDOR_OK);  // 850-1200: high wins
+    REQUIRE(vendor_run({0x01}) == vendor_answer({0x01, 0x02, 0x00, 0x12, 0x00}));
+    REQUIRE(vendor_run({0x01, 0x05, 0x00, 0x07, 0x00}) == VENDOR_NG);  // high = key tone
+    REQUIRE(vendor_run({0x01}) == vendor_answer({0x01, 0x02, 0x00, 0x12, 0x00}));
+
+    mgr.cp_cur_mode.set(x6100_mode_cwr);
+    REQUIRE(vendor_run({0x01, 0x01, 0x00, 0x05, 0x00}) == VENDOR_NG);
+}
+
 TEST_CASE("7E 02 sets and reads the notch", "[cat]") {
     TestDbGuard db;
     SettingsManager mgr;
@@ -728,7 +754,7 @@ TEST_CASE("7E 02 out of range is NG and changes nothing", "[cat]") {
     REQUIRE(vendor_run({0x02}) == vendor_answer({0x02, 0x01, 0x00, 0x15, 0x00, 0x00, 0x30}));
 }
 
-TEST_CASE("7E 03 reads the station identity, one field per request", "[cat]") {
+TEST_CASE("7E 03 reads the station identity one field per request", "[cat]") {
     TestDbGuard db;
     SettingsManager mgr;
     init_band_5(db, mgr);
@@ -764,7 +790,7 @@ TEST_CASE("7E 03 cuts at 32 bytes without splitting a character", "[cat]") {
     REQUIRE(vendor_run({0x03, 0x03}) == vendor_answer({0x03, 0x03, 'A', '?', 'B'}));
 }
 
-TEST_CASE("7E 03 without a field, an unknown field or with data is NG", "[cat]") {
+TEST_CASE("7E 03 without a field / with an unknown field / with data is NG", "[cat]") {
     TestDbGuard db;
     SettingsManager mgr;
     init_band_5(db, mgr);
@@ -777,7 +803,7 @@ TEST_CASE("7E 03 without a field, an unknown field or with data is NG", "[cat]")
     REQUIRE(mgr.p_callsign.get() == "IK1ABC");
 }
 
-TEST_CASE("7E 04 reads TX state, power, SWR and ALC as BCD", "[cat]") {
+TEST_CASE("7E 04 reads TX state and power/SWR/ALC as BCD", "[cat]") {
     TestDbGuard db;
     SettingsManager mgr;
     init_band_5(db, mgr);

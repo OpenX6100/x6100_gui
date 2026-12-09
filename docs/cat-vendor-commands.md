@@ -55,7 +55,7 @@ write:  FE FE A4 E0 7E 01 LL LL HH HH FD  ->  FB, or FA
   |---|---|
   | USB, LSB, USB-D, LSB-D | low and high as given |
   | AM, NFM | low stays 0; only high is set (send e.g. `00 00` as low) |
-  | CW, CW-R | centred on the key tone; the width is set. If the edges are not symmetric around the key tone, the high edge wins: width = 2 × (high − key tone) |
+  | CW, CW-R | centred on the key tone; only the high edge is used: width = 2 × (high − key tone). NG when high is not above the key tone |
 
   Values the mode does not allow are clipped and answered `FB`: read the edges
   back after a write.
@@ -148,7 +148,8 @@ read:   FE FE A4 E0 7E 05 FD  ->  FE FE E0 A4 7E 05 BB FD
   Callsign, the frequency entry...), and the RTTY app. Windows opened inside
   an app belong to it.
 - **Free:** the main screen with any of its button pages and its short
-  messages.
+  messages (the text that shows for a moment). The CW and voice message
+  windows (MSG key) are windows: busy.
 - The answer may lag the screen by up to 200 ms; once a second is enough.
 - Nothing else changes while busy: the radio refuses no command.
 - NG with any byte after `05`.

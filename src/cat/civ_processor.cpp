@@ -518,7 +518,8 @@ static int32_t bcd4_be(std::string_view d) {
 // centre, and existing clients rely on that, so the edges get a command of
 // their own. The mode's rules are the computed filter parameters' own: AM/FM
 // keep low at 0 (only high is set), CW stays centred on the key tone (the
-// width is set), out-of-range values are clipped; the client reads back.
+// width is set from the high edge, NG if not above the key tone),
+// out-of-range values are clipped; the client reads back.
 static std::string_view handle_vendor_filter(const CivPacketView &request, CivTxPacker &resp) {
     std::string_view edges = request.get_subcommand_data();
     if (edges.size() == 0) {
@@ -534,6 +535,19 @@ static std::string_view handle_vendor_filter(const CivPacketView &request, CivTx
     int32_t high = bcd4_be(edges.substr(2, 2));
     if (low >= high || high > 6000) {
         return resp.set_ng().get_packet();
+    }
+    /* CW and CW-R: the filter is one width centred on the key tone, and both
+     * edges write that same width, so the edge written last would win and
+     * one on the wrong side of the key tone gave a negative width (clipped
+     * to about 1 Hz, answered FB). Only the high edge is used: width =
+     * 2 x (high - key tone); NG when it is not above the key tone. */
+    x6100_mode_t mode = (x6100_mode_t)cfg.cur.mode()->get();
+    if (mode == x6100_mode_cw || mode == x6100_mode_cwr) {
+        if (high <= cfg.cw.key_tone()->get()) {
+            return resp.set_ng().get_packet();
+        }
+        cfg.filter.high()->set(high);
+        return resp.set_ok().get_packet();
     }
     /* in the order that never puts low above high on the way (as FT8 does),
      * or the validation would clip the first edge to the old other one */
