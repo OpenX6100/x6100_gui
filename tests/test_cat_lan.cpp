@@ -625,12 +625,11 @@ TEST_CASE("Network CAT: TX from the network in the other cases", "[cat][lan]") {
         settle();
         REQUIRE(radio_tx);
         int offs = ptt_off;
-        cat_lan_local_ptt(true);
+        cat_lan_local_ptt();
         st.audio.audio_data();         // audio still flowing
         settle();
         CHECK_FALSE(radio_tx);         // the modem request withdrawn
         CHECK(ptt_off == offs + 1);
-        cat_lan_local_ptt(false);
         st.ctrl.control(CONTROL, CTL_TYPE_CLOSE);
         settle();
     }
@@ -698,7 +697,7 @@ TEST_CASE("Network CAT: TX from the network in the other cases", "[cat][lan]") {
         st.audio.audio_data();
         settle();
         REQUIRE(radio_tx);
-        cat_lan_local_ptt(true);
+        cat_lan_local_ptt();
         settle();
         radio_tx = true;               // the operator holds the key
         int offs = ptt_off, keys = ptt_on, mics = mic_ptt_on;
@@ -709,11 +708,8 @@ TEST_CASE("Network CAT: TX from the network in the other cases", "[cat][lan]") {
         CHECK(ptt_answer(st.civ) == 0xFA); // the radio is in TX, not for the network
         CHECK(ptt_on == keys);
         CHECK(mic_ptt_on == mics);
-        radio_tx = false;              // the BASE not yet in TX: the key held is enough
-        st.civ.ptt_on_frame();
-        CHECK(ptt_answer(st.civ) == 0xFA);
-        CHECK(ptt_on == keys);
-        cat_lan_local_ptt(false);      // released: the network may key again
+        radio_tx = false;              // the operator lets go: the network may key again
+        settle();
         st.civ.ptt_on_frame();
         CHECK(ptt_answer(st.civ) == 0xFB);
         CHECK(ptt_on == keys + 1);
