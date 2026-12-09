@@ -178,12 +178,30 @@ struct Client {
         send(CONTROL, &p, sizeof(p));
     }
 
-    void stream() {
-        uint8_t           b[CONNINFO_SIZE] = {0};
-        control_packet_t *h = (control_packet_t *)b;
-        h->len    = sizeof(b);
-        h->sentid = id;
-        send(CONTROL, b, sizeof(b));
+    // The stream request; by default TX audio as wfview sends it (16 kHz,
+    // LPCM 1 channel 16 bit). txrate 0: no TX audio.
+    void stream(uint32_t txrate = 16000, uint8_t txcodec = 0x04) {
+        static_assert(sizeof(conninfo_packet_t) == CONNINFO_SIZE, "conninfo size");
+        conninfo_packet_t p{};
+        p.len      = sizeof(p);
+        p.sentid   = id;
+        p.rxcodec  = 0x04;
+        p.rxsample = htonl(16000);
+        p.txcodec  = txcodec;
+        p.txsample = htonl(txrate);
+        send(CONTROL, &p, sizeof(p));
+    }
+
+    // Any CI-V payload on the CI-V port, wrapped as wfview does
+    void civ_payload(const std::vector<uint8_t> &frame) {
+        std::vector<uint8_t> b(PING_SIZE + frame.size(), 0);
+        ping_packet_t       *h = (ping_packet_t *)b.data();
+        h->len     = b.size();
+        h->sentid  = id;
+        h->reply   = 0xC1;
+        h->datalen = frame.size();
+        std::memcpy(b.data() + PING_SIZE, frame.data(), frame.size());
+        send(CIV, b.data(), b.size());
     }
 
     void ptt_on_frame() { ptt_frame(0x01); }
@@ -360,13 +378,14 @@ namespace {
 struct Station {
     Client ctrl, civ, audio;
 
-    Station(uint32_t id) : ctrl("127.0.0.1", id), civ("127.0.0.1", id + 1), audio("127.0.0.1", id + 2) {
+    Station(uint32_t id, uint32_t txrate = 16000, uint8_t txcodec = 0x04)
+        : ctrl("127.0.0.1", id), civ("127.0.0.1", id + 1), audio("127.0.0.1", id + 2) {
         ctrl.hello();
         ctrl.login("root", "root");
         REQUIRE(ctrl.login_answer() == 1);
         ctrl.token();
         ctrl.replies();
-        ctrl.stream();
+        ctrl.stream(txrate, txcodec);
         ctrl.replies();
         civ.control(CIV, 0x03);
         civ.replies();
@@ -376,6 +395,17 @@ struct Station {
 };
 
 void wait_ms(int ms) { std::this_thread::sleep_for(std::chrono::milliseconds(ms)); }
+
+// The 1C 00 answer in the CI-V replies: FB, FA (NG) or 0 (none)
+uint8_t ptt_answer(Client &civ) {
+    const std::vector<uint8_t> ok = {0xFE, 0xFE, 0xE0, 0xA4, 0x1C, 0x00, 0xFB, 0xFD};
+    const std::vector<uint8_t> ng = {0xFE, 0xFE, 0xE0, 0xA4, 0xFA, 0xFD};
+    for (auto &p : civ.replies()) {
+        if (p.size() >= PING_SIZE + ok.size() && std::equal(ok.begin(), ok.end(), p.end() - ok.size())) return 0xFB;
+        if (p.size() >= PING_SIZE + ng.size() && std::equal(ng.begin(), ng.end(), p.end() - ng.size())) return 0xFA;
+    }
+    return 0;
+}
 
 // Audio packets every 200 ms for ms milliseconds, as a client in TX sends them
 void send_audio_for(Client &audio, int ms) {
@@ -502,6 +532,153 @@ TEST_CASE("Network CAT: 1C 00 01 from the network keys the modem, never the radi
 
     st.ctrl.control(CONTROL, CTL_TYPE_CLOSE);
     settle();
+    tx_follows = false;
+    radio_tx   = false;
+    cat_lan_destruct();
+}
+
+TEST_CASE("Network CAT: the radio tells the client it takes TX audio", "[cat][lan]") {
+    TestDbGuard     db;
+    SettingsManager mgr;
+    REQUIRE(store_save<int32_t>(StorageType::GLOBAL, 0, "band_id", 5) == SUCCESS);
+    mgr.init_load();
+    cfg_set_instance(&mgr);
+    civ_set_ports(&ports);
+    REQUIRE(cat_lan_init(&ports) == 0);
+
+    Client ctrl("127.0.0.1", 0x900);
+    ctrl.hello();
+    ctrl.login("root", "root");
+    REQUIRE(ctrl.login_answer() == 1);
+    ctrl.token();
+    std::vector<uint8_t> caps;
+    REQUIRE(Client::has(ctrl.replies(), CAPABILITIES_SIZE + RADIO_CAP_SIZE, &caps));
+    // wfview: txsample < 2 means "TX is not supported" and it sends no TX audio
+    const radio_cap_packet_t *rad = (const radio_cap_packet_t *)(caps.data() + CAPABILITIES_SIZE);
+    CHECK(rad->txsample >= 2);
+
+    ctrl.control(CONTROL, CTL_TYPE_CLOSE);
+    settle();
+    cat_lan_destruct();
+}
+
+TEST_CASE("Network CAT: TX from the network in the other cases", "[cat][lan]") {
+    TestDbGuard     db;
+    SettingsManager mgr;
+    REQUIRE(store_save<int32_t>(StorageType::GLOBAL, 0, "band_id", 5) == SUCCESS);
+    mgr.init_load();
+    cfg_set_instance(&mgr);
+    civ_set_ports(&ports);
+    REQUIRE(cat_lan_init(&ports) == 0);
+    tx_follows = true;
+    radio_tx   = false;
+
+    SECTION("a client with no TX audio keys the radio's microphone, as before, and is not cut after 3 s") {
+        Station st(0xA00, 0);
+        int mics = mic_ptt_on, keys = ptt_on;
+        st.civ.ptt_on_frame();
+        CHECK(ptt_answer(st.civ) == 0xFB);
+        CHECK(mic_ptt_on == mics + 1);
+        CHECK(ptt_on == keys);
+        wait_ms(3600);
+        CHECK(radio_tx);
+        st.ctrl.control(CONTROL, CTL_TYPE_CLOSE); // the session's end still releases it
+        settle();
+        CHECK_FALSE(radio_tx);
+    }
+
+    SECTION("TX audio in a codec the radio can't play: NG, nothing keyed") {
+        Station st(0xB00, 16000, 0x40); // Opus
+        int mics = mic_ptt_on, keys = ptt_on;
+        st.civ.ptt_on_frame();
+        CHECK(ptt_answer(st.civ) == 0xFA);
+        CHECK(mic_ptt_on == mics);
+        CHECK(ptt_on == keys);
+        CHECK_FALSE(radio_tx);
+        st.ctrl.control(CONTROL, CTL_TYPE_CLOSE);
+        settle();
+    }
+
+    SECTION("the radio already transmitting for something else: NG, and its TX is left alone") {
+        Station st(0xC00);
+        radio_tx = true;               // FT8, a voice message, the microphone...
+        int offs = ptt_off, keys = ptt_on, mics = mic_ptt_on;
+        st.civ.ptt_on_frame();
+        CHECK(ptt_answer(st.civ) == 0xFA);
+        st.audio.audio_data();
+        wait_ms(3600);
+        st.ctrl.control(CONTROL, CTL_TYPE_CLOSE);
+        settle();
+        CHECK(radio_tx);
+        CHECK(ptt_on == keys);
+        CHECK(mic_ptt_on == mics);
+        CHECK(ptt_off == offs);
+        radio_tx = false;
+    }
+
+    SECTION("the PTT key on the radio takes over from a network TX") {
+        Station st(0xD00);
+        st.civ.ptt_on_frame();
+        st.audio.audio_data();
+        settle();
+        REQUIRE(radio_tx);
+        int offs = ptt_off;
+        cat_lan_local_ptt();
+        st.audio.audio_data();         // audio still flowing
+        settle();
+        CHECK_FALSE(radio_tx);         // the modem request withdrawn
+        CHECK(ptt_off == offs + 1);
+        st.ctrl.control(CONTROL, CTL_TYPE_CLOSE);
+        settle();
+    }
+
+    SECTION("the client closing its CI-V stream releases it at once") {
+        Station st(0xE00);
+        st.civ.ptt_on_frame();
+        st.audio.audio_data();
+        settle();
+        REQUIRE(radio_tx);
+        uint8_t b[OPENCLOSE_SIZE] = {0};
+        openclose_packet_t *oc = (openclose_packet_t *)b;
+        oc->len    = sizeof(b);
+        oc->sentid = 0xE01;
+        oc->magic  = MAGIC_CLOSE;
+        st.civ.send(CIV, b, sizeof(b));
+        st.audio.audio_data();
+        settle();
+        CHECK_FALSE(radio_tx);
+        st.ctrl.control(CONTROL, CTL_TYPE_CLOSE);
+        settle();
+    }
+
+    SECTION("an unkey sent together with another command still unkeys the modem") {
+        Station st(0xF00);
+        st.civ.ptt_on_frame();
+        st.audio.audio_data();
+        settle();
+        REQUIRE(radio_tx);
+        st.civ.civ_payload({0xFE, 0xFE, 0xA4, 0xE0, 0x1C, 0x00, 0x00, 0xFD, 0xFE, 0xFE, 0xA4, 0xE0, 0x03, 0xFD});
+        settle();
+        CHECK_FALSE(radio_tx);
+        st.ctrl.control(CONTROL, CTL_TYPE_CLOSE);
+        settle();
+    }
+
+    SECTION("unkey and key again at once: the new TX stays") {
+        Station st(0x1100);
+        st.civ.ptt_on_frame();
+        st.audio.audio_data();
+        settle();
+        REQUIRE(radio_tx);
+        st.civ.ptt_off_frame();
+        st.civ.ptt_on_frame();
+        CHECK(ptt_answer(st.civ) == 0xFB);
+        send_audio_for(st.audio, 1000);
+        CHECK(radio_tx);
+        st.ctrl.control(CONTROL, CTL_TYPE_CLOSE);
+        settle();
+    }
+
     tx_follows = false;
     radio_tx   = false;
     cat_lan_destruct();
