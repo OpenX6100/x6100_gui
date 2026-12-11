@@ -21,6 +21,7 @@ extern "C" {
 #include "audio.h"
 #include "radio.h"
 #include "tx_info.h"
+#include "radio_busy.h"
 }
 
 /* Radio */
@@ -33,6 +34,9 @@ static void port_set_pwr(float w) { radio_set_pwr(w); }
 
 /* Telemetry */
 
+static void port_tx_info_raw(float *pwr, float *swr, float *alc) {
+    tx_info_raw(pwr, swr, alc);
+}
 static bool port_tx_info_refresh(uint8_t *prev_msg_id, float *alc, float *pwr, float *vswr) {
     return tx_info_refresh(prev_msg_id, alc, pwr, vswr);
 }
@@ -158,11 +162,13 @@ static const radio_port_t radio_port = {
     .set_freq = &port_set_freq,
     .set_modem = &port_set_modem,
     .set_pwr = &port_set_pwr,
+    .is_busy = &radio_busy_get,
 };
 
 static const telemetry_port_t telemetry_port = {
     .tx_info_refresh = &port_tx_info_refresh,
     .s_meter_get_raw_db = &port_s_meter_get_raw_db,
+    .tx_info_raw = &port_tx_info_raw,
 };
 
 static const audio_port_t audio_port = {

@@ -25,6 +25,7 @@
 #include "meter.h"
 #include "band_info.h"
 #include "tx_info.h"
+#include "radio_busy.h"
 #include "mfk.h"
 #include "vol.h"
 #include "main.h"
@@ -1349,6 +1350,7 @@ lv_obj_t * main_screen(lv_obj_t *overlay_scr) {
 
     meter = meter_init(top_container);
     tx_info = tx_info_init(top_container);
+    radio_busy_init();                  /* CAT 7E 05 */
     freq_info_init(top_container);
     clock_init(top_container);
 

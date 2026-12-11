@@ -11,6 +11,7 @@
 
 #include "cat/civ_processor.h"
 #include "cat/civ_protocol.h"
+#include "cfg/atu.h"
 #include "cfg/db.h"
 #include "cfg/settings_internal.h"
 #include "cfg/settings_manager.h"
@@ -29,8 +30,15 @@ bool fake_tx_info_refresh(uint8_t *, float *alc, float *pwr, float *vswr) {
 }
 
 float fake_s_meter_get_raw_db() { return -73.0f; }
+void fake_tx_info_raw(float *pwr, float *swr, float *alc) {
+    *pwr = 5.0f;
+    *swr = 1.35f;
+    *alc = 2.5f;
+}
 bool    fake_is_rx() { return true; }
 void    fake_set_ptt(bool) {}
+bool    fake_busy = false;
+bool    fake_is_busy() { return fake_busy; }
 
 const radio_port_t test_radio_port = {
     .is_rx = &fake_is_rx,
@@ -38,11 +46,13 @@ const radio_port_t test_radio_port = {
     .set_freq = nullptr,
     .set_modem = nullptr,
     .set_pwr = nullptr,
+    .is_busy = &fake_is_busy,
 };
 
 const telemetry_port_t test_telemetry_port = {
     .tx_info_refresh = &fake_tx_info_refresh,
     .s_meter_get_raw_db = &fake_s_meter_get_raw_db,
+    .tx_info_raw = &fake_tx_info_raw,
 };
 
 const app_ports_t test_ports = {
@@ -627,6 +637,246 @@ TEST_CASE("C_CTL_PTT read returns RX state from stub", "[cat]") {
         0xFE, 0xFE, 0xE0, LOCAL_ADDRESS, C_CTL_PTT, 0x00, 0x00, 0xFD
     }));
 }
+
+// ---- 0x7E, vendor commands -------------------------------------------------
+
+static std::vector<uint8_t> vendor_run(const std::vector<uint8_t> &payload) {
+    auto raw = ci_v_frame(0x7E, payload);
+    CivPacketView req(raw.data(), raw.size());
+    static uint8_t txBuf[256];
+    CivTxPacker packer(txBuf, 0xE0, LOCAL_ADDRESS);
+    return to_bytes(process_civ_message(req, packer));
+}
+
+static std::vector<uint8_t> vendor_answer(const std::vector<uint8_t> &data) {
+    std::vector<uint8_t> v = {0xFE, 0xFE, 0xE0, LOCAL_ADDRESS, 0x7E};
+    v.insert(v.end(), data.begin(), data.end());
+    v.push_back(0xFD);
+    return v;
+}
+
+static const std::vector<uint8_t> VENDOR_OK = {0xFE, 0xFE, 0xE0, LOCAL_ADDRESS, CODE_OK, 0xFD};
+static const std::vector<uint8_t> VENDOR_NG = {0xFE, 0xFE, 0xE0, LOCAL_ADDRESS, CODE_NG, 0xFD};
+
+TEST_CASE("7E without a subcommand or with an unknown one is NG", "[cat]") {
+    TestDbGuard db;
+    SettingsManager mgr;
+    init_band_5(db, mgr);
+    cfg_set_instance(&mgr);
+
+    REQUIRE(vendor_run({}) == VENDOR_NG);
+    REQUIRE(vendor_run({0x7F}) == VENDOR_NG);
+}
+
+TEST_CASE("7E 01 sets and reads the RX filter edges in USB", "[cat]") {
+    TestDbGuard db;
+    SettingsManager mgr;
+    init_band_5(db, mgr);
+    cfg_set_instance(&mgr);
+    mgr.cp_cur_mode.set(x6100_mode_usb);
+
+    REQUIRE(vendor_run({0x01, 0x01, 0x00, 0x25, 0x00}) == VENDOR_OK);
+    REQUIRE(vendor_run({0x01}) == vendor_answer({0x01, 0x01, 0x00, 0x25, 0x00}));
+
+    // low above the current high: no clipping on the way
+    REQUIRE(vendor_run({0x01, 0x26, 0x00, 0x30, 0x00}) == VENDOR_OK);
+    REQUIRE(vendor_run({0x01}) == vendor_answer({0x01, 0x26, 0x00, 0x30, 0x00}));
+}
+
+TEST_CASE("7E 01 with bad edges is NG and changes nothing", "[cat]") {
+    TestDbGuard db;
+    SettingsManager mgr;
+    init_band_5(db, mgr);
+    cfg_set_instance(&mgr);
+    mgr.cp_cur_mode.set(x6100_mode_usb);
+
+    REQUIRE(vendor_run({0x01, 0x01, 0x00, 0x25, 0x00}) == VENDOR_OK);
+    REQUIRE(vendor_run({0x01, 0x0A, 0x00, 0x25, 0x00}) == VENDOR_NG); // bad BCD
+    REQUIRE(vendor_run({0x01, 0x25, 0x00, 0x01, 0x00}) == VENDOR_NG); // low >= high
+    REQUIRE(vendor_run({0x01, 0x01, 0x00, 0x70, 0x00}) == VENDOR_NG); // high > 6000
+    REQUIRE(vendor_run({0x01, 0x01, 0x00, 0x25}) == VENDOR_NG);       // short
+    REQUIRE(vendor_run({0x01}) == vendor_answer({0x01, 0x01, 0x00, 0x25, 0x00}));
+}
+
+TEST_CASE("7E 01 in CW sets the width from the high edge", "[cat]") {
+    TestDbGuard db;
+    SettingsManager mgr;
+    init_band_5(db, mgr);
+    cfg_set_instance(&mgr);
+    mgr.cp_cur_mode.set(x6100_mode_cw);
+    mgr.p_key_tone.set(700);
+
+    REQUIRE(vendor_run({0x01, 0x04, 0x50, 0x09, 0x50}) == VENDOR_OK);  // 450-950
+    REQUIRE(vendor_run({0x01}) == vendor_answer({0x01, 0x04, 0x50, 0x09, 0x50}));
+
+    // edges not symmetric: the high edge wins, 2 x (1000 - 700) = 600 wide
+    REQUIRE(vendor_run({0x01, 0x01, 0x00, 0x10, 0x00}) == VENDOR_OK);  // 100-1000
+    REQUIRE(vendor_run({0x01}) == vendor_answer({0x01, 0x04, 0x00, 0x10, 0x00}));
+
+    // was FB and a filter about 1 Hz wide: a high edge below the key tone
+    REQUIRE(vendor_run({0x01, 0x01, 0x00, 0x05, 0x00}) == VENDOR_NG);  // 100-500
+    REQUIRE(vendor_run({0x01, 0x08, 0x50, 0x12, 0x00}) == VENDOR_OK);  // 850-1200: high wins
+    REQUIRE(vendor_run({0x01}) == vendor_answer({0x01, 0x02, 0x00, 0x12, 0x00}));
+    REQUIRE(vendor_run({0x01, 0x05, 0x00, 0x07, 0x00}) == VENDOR_NG);  // high = key tone
+    REQUIRE(vendor_run({0x01}) == vendor_answer({0x01, 0x02, 0x00, 0x12, 0x00}));
+
+    // above 2 x key tone: low 0, high as given
+    REQUIRE(vendor_run({0x01, 0x00, 0x00, 0x20, 0x00}) == VENDOR_OK);  // 0-2000
+    REQUIRE(vendor_run({0x01}) == vendor_answer({0x01, 0x00, 0x00, 0x20, 0x00}));
+
+    // CW-R: the same rule, its own filter
+    mgr.cp_cur_mode.set(x6100_mode_cwr);
+    REQUIRE(vendor_run({0x01, 0x04, 0x50, 0x09, 0x50}) == VENDOR_OK);  // 450-950
+    REQUIRE(vendor_run({0x01}) == vendor_answer({0x01, 0x04, 0x50, 0x09, 0x50}));
+    REQUIRE(vendor_run({0x01, 0x01, 0x00, 0x05, 0x00}) == VENDOR_NG);  // 100-500
+    REQUIRE(vendor_run({0x01}) == vendor_answer({0x01, 0x04, 0x50, 0x09, 0x50}));
+}
+
+TEST_CASE("7E 02 sets and reads the notch", "[cat]") {
+    TestDbGuard db;
+    SettingsManager mgr;
+    init_band_5(db, mgr);
+    cfg_set_instance(&mgr);
+
+    REQUIRE(vendor_run({0x02, 0x01, 0x00, 0x15, 0x00, 0x00, 0x30}) == VENDOR_OK);
+    REQUIRE(mgr.p_dnf.get() == 1);
+    REQUIRE(mgr.p_dnf_auto.get() == 0);
+    REQUIRE(mgr.p_dnf_center.get() == 1500);
+    REQUIRE(mgr.p_dnf_width.get() == 30);
+    REQUIRE(vendor_run({0x02}) == vendor_answer({0x02, 0x01, 0x00, 0x15, 0x00, 0x00, 0x30}));
+}
+
+TEST_CASE("7E 02 out of range is NG and changes nothing", "[cat]") {
+    TestDbGuard db;
+    SettingsManager mgr;
+    init_band_5(db, mgr);
+    cfg_set_instance(&mgr);
+
+    REQUIRE(vendor_run({0x02, 0x01, 0x00, 0x15, 0x00, 0x00, 0x30}) == VENDOR_OK);
+    REQUIRE(vendor_run({0x02, 0x01, 0x00, 0x00, 0x50, 0x00, 0x30}) == VENDOR_NG); // centre 50
+    REQUIRE(vendor_run({0x02, 0x01, 0x00, 0x31, 0x00, 0x00, 0x30}) == VENDOR_NG); // centre 3100
+    REQUIRE(vendor_run({0x02, 0x01, 0x00, 0x15, 0x00, 0x00, 0x05}) == VENDOR_NG); // width 5
+    REQUIRE(vendor_run({0x02, 0x01, 0x00, 0x15, 0x00, 0x01, 0x50}) == VENDOR_NG); // width 150
+    REQUIRE(vendor_run({0x02, 0x02, 0x00, 0x15, 0x00, 0x00, 0x30}) == VENDOR_NG); // ON = 02
+    REQUIRE(vendor_run({0x02, 0x01, 0x00, 0x15, 0x00, 0x00}) == VENDOR_NG);       // short
+    REQUIRE(vendor_run({0x02}) == vendor_answer({0x02, 0x01, 0x00, 0x15, 0x00, 0x00, 0x30}));
+}
+
+TEST_CASE("7E 03 reads the station identity one field per request", "[cat]") {
+    TestDbGuard db;
+    SettingsManager mgr;
+    init_band_5(db, mgr);
+    cfg_set_instance(&mgr);
+
+    mgr.p_callsign.set(std::string("IK1ABC"));
+    mgr.p_qth.set(std::string("JN45"));
+    mgr.p_op_qth.set(std::string(""));
+    mgr.p_op_name.set(std::string("Niccol\xC3\xB2"));
+    REQUIRE(vendor_run({0x03, 0x00}) == vendor_answer({0x03, 0x00, 'I', 'K', '1', 'A', 'B', 'C'}));
+    REQUIRE(vendor_run({0x03, 0x01}) == vendor_answer({0x03, 0x01, 'J', 'N', '4', '5'}));
+    REQUIRE(vendor_run({0x03, 0x02}) == vendor_answer({0x03, 0x02}));
+    REQUIRE(vendor_run({0x03, 0x03}) == vendor_answer({0x03, 0x03, 'N', 'i', 'c', 'c', 'o', 'l', 0xC3, 0xB2}));
+}
+
+TEST_CASE("7E 03 cuts at 32 bytes without splitting a character", "[cat]") {
+    TestDbGuard db;
+    SettingsManager mgr;
+    init_band_5(db, mgr);
+    cfg_set_instance(&mgr);
+
+    mgr.p_op_name.set(std::string(40, 'A'));
+    auto a = vendor_run({0x03, 0x03});
+    REQUIRE(a.size() == 8 + 32); // FE FE E0 A4 7E 03 NN ... FD
+
+    // a 2-byte character across the 32nd byte: 31 bytes
+    mgr.p_op_name.set(std::string(31, 'A') + "\xC3\xB2" + "BB");
+    a = vendor_run({0x03, 0x03});
+    REQUIRE(a.size() == 8 + 31);
+
+    // a control byte becomes '?'
+    mgr.p_op_name.set(std::string("A\x01" "B"));
+    REQUIRE(vendor_run({0x03, 0x03}) == vendor_answer({0x03, 0x03, 'A', '?', 'B'}));
+}
+
+TEST_CASE("7E 03 without a field / with an unknown field / with data is NG", "[cat]") {
+    TestDbGuard db;
+    SettingsManager mgr;
+    init_band_5(db, mgr);
+    cfg_set_instance(&mgr);
+
+    mgr.p_callsign.set(std::string("IK1ABC"));
+    REQUIRE(vendor_run({0x03}) == VENDOR_NG);
+    REQUIRE(vendor_run({0x03, 0x04}) == VENDOR_NG);
+    REQUIRE(vendor_run({0x03, 0x00, 0x41}) == VENDOR_NG);
+    REQUIRE(mgr.p_callsign.get() == "IK1ABC");
+}
+
+TEST_CASE("7E 04 reads TX state and power/SWR/ALC as BCD", "[cat]") {
+    TestDbGuard db;
+    SettingsManager mgr;
+    init_band_5(db, mgr);
+    cfg_set_instance(&mgr);
+
+    // fake_tx_info_raw: 5.0 W, SWR 1.35, ALC 2.5; fake_is_rx: RX
+    REQUIRE(vendor_run({0x04}) == vendor_answer({0x04, 0x00, 0x00, 0x50, 0x01, 0x35, 0x00, 0x25}));
+}
+
+TEST_CASE("7E 04 with data is NG (read only)", "[cat]") {
+    TestDbGuard db;
+    SettingsManager mgr;
+    init_band_5(db, mgr);
+    cfg_set_instance(&mgr);
+
+    REQUIRE(vendor_run({0x04, 0x00}) == VENDOR_NG);
+}
+
+TEST_CASE("7E 05 reads the radio busy state", "[cat]") {
+    TestDbGuard db;
+    SettingsManager mgr;
+    init_band_5(db, mgr);
+    cfg_set_instance(&mgr);
+
+    fake_busy = false;
+    REQUIRE(vendor_run({0x05}) == vendor_answer({0x05, 0x00}));
+    fake_busy = true;
+    REQUIRE(vendor_run({0x05}) == vendor_answer({0x05, 0x01}));
+    fake_busy = false;
+}
+
+TEST_CASE("7E 05 with data is NG (read only)", "[cat]") {
+    TestDbGuard db;
+    SettingsManager mgr;
+    init_band_5(db, mgr);
+    cfg_set_instance(&mgr);
+
+    REQUIRE(vendor_run({0x05, 0x00}) == VENDOR_NG);
+}
+
+TEST_CASE("7E 06 reads ATU on and tuning memory loaded", "[cat]") {
+    TestDbGuard db;
+    SettingsManager mgr;
+    init_band_5(db, mgr);
+    cfg_set_instance(&mgr);
+
+    mgr.p_atu_enabled.set(0);
+    atu_network.loaded.set(false);
+    REQUIRE(vendor_run({0x06}) == vendor_answer({0x06, 0x00, 0x00}));
+    mgr.p_atu_enabled.set(1);
+    REQUIRE(vendor_run({0x06}) == vendor_answer({0x06, 0x01, 0x00}));
+    atu_network.loaded.set(true);
+    REQUIRE(vendor_run({0x06}) == vendor_answer({0x06, 0x01, 0x01}));
+    atu_network.loaded.set(false);
+}
+
+TEST_CASE("7E 06 with data is NG (read only)", "[cat]") {
+    TestDbGuard db;
+    SettingsManager mgr;
+    init_band_5(db, mgr);
+    cfg_set_instance(&mgr);
+
+    REQUIRE(vendor_run({0x06, 0x01}) == VENDOR_NG);
+}
+
 
 // ---- C_SEND_SEL_FREQ (0x25) ------------------------------------------------
 

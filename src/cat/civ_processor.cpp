@@ -68,6 +68,13 @@ constexpr uint8_t C_CTL_SCP = 0x27;   /* Scope control & data */
 constexpr uint8_t C_SND_VOICE = 0x28; /* Transmit Voice Memory Contents */
 constexpr uint8_t C_CTL_MTEXT = 0x70; /* Microtelecom Extension */
 constexpr uint8_t C_CTL_MISC = 0x7f;  /* Miscellaneous control, Sc */
+constexpr uint8_t C_VENDOR        = 0x7e; /* OpenX6100 vendor commands, not Icom (see docs/cat-vendor-commands.md) */
+constexpr uint8_t S_VENDOR_FILTER = 0x01; /* RX filter edges in Hz */
+constexpr uint8_t S_VENDOR_DNF    = 0x02; /* notch: on, auto, centre, width */
+constexpr uint8_t S_VENDOR_STATION = 0x03; /* station identity, read only */
+constexpr uint8_t S_VENDOR_TXMETER = 0x04; /* TX power, SWR, ALC, read only */
+constexpr uint8_t S_VENDOR_BUSY   = 0x05; /* radio busy (an app is open), read only */
+constexpr uint8_t S_VENDOR_ATU    = 0x06; /* ATU on, tuning memory for this frequency, read only */
 
 constexpr uint8_t CODE_OK = 0xFB;
 constexpr uint8_t CODE_NG = 0xFA;
@@ -446,6 +453,7 @@ std::string_view handle_ctl_ptt_x1c(const CivPacketView&, CivTxPacker&);
 std::string_view handle_send_sel_freq_x25(const CivPacketView&, CivTxPacker&);
 std::string_view handle_send_sel_mode_x26(const CivPacketView&, CivTxPacker&);
 std::string_view handle_ctl_scp_x27(const CivPacketView&, CivTxPacker&);
+std::string_view handle_vendor_x7e(const CivPacketView&, CivTxPacker&);
 
 cmd_handler_t cmd_handlers[256] = {};
 bool cmd_handlers_ready = false;
@@ -471,7 +479,243 @@ void init_cmd_handlers() {
     cmd_handlers[0x25] = handle_send_sel_freq_x25;
     cmd_handlers[0x26] = handle_send_sel_mode_x26;
     cmd_handlers[0x27] = handle_ctl_scp_x27;
+    cmd_handlers[C_VENDOR] = handle_vendor_x7e;
     // cmd_handlers[0x27] = scope_streamer_handle_27;
+}
+
+// ============================================================================
+// 0x7E — OpenX6100 vendor commands (not Icom; the IC-705 does not use 0x7E)
+//
+// Commands with no Icom equivalent, or whose Icom form cannot carry what the
+// radio has, live under 0x7E with numbered subcommands, so no existing Icom
+// command changes behaviour for existing clients. Protocol and reasons:
+// docs/cat-vendor-commands.md. Values of 2 bytes are 4 BCD digits,
+// big-endian.
+// ============================================================================
+
+static bool bcd_valid(std::string_view d) {
+    for (unsigned char c : d) {
+        if ((c >> 4) > 9 || (c & 0x0F) > 9) return false;
+    }
+    return true;
+}
+
+/* 2 bytes, 4 digits, big-endian (from_bcd_be() reads one byte more with an
+ * even number of digits) */
+static int32_t bcd4_be(std::string_view d) {
+    int32_t v = 0;
+    for (size_t i = 0; i < 2; i++) {
+        unsigned char c = (unsigned char)d[i];
+        v = v * 100 + (c >> 4) * 10 + (c & 0x0F);
+    }
+    return v;
+}
+
+// 7E 01: RX filter edges, low and high in Hz, as the filter panel shows them:
+//   read   7E 01             -> 7E 01 LL LL HH HH
+//   write  7E 01 LL LL HH HH -> FB, or FA (bad BCD, low >= high, high > 6000,
+//                                          CW/CW-R: high not above the key tone)
+// 1A 03 works with Icom's coarse bandwidth codes, symmetric around the
+// centre, and existing clients rely on that, so the edges get a command of
+// their own. The mode's rules are the computed filter parameters' own: AM/FM
+// keep low at 0 (only high is set), CW stays centred on the key tone (the
+// width is set from the high edge, NG if not above the key tone),
+// out-of-range values are clipped; the client reads back.
+static std::string_view handle_vendor_filter(const CivPacketView &request, CivTxPacker &resp) {
+    std::string_view edges = request.get_subcommand_data();
+    if (edges.size() == 0) {
+        uint8_t bcd[4];
+        to_bcd_be(bcd, (uint64_t)std::max<int32_t>(0, cfg.filter.low()->get()), 4);
+        to_bcd_be(bcd + 2, (uint64_t)std::max<int32_t>(0, cfg.filter.high()->get()), 4);
+        return resp.set_command(C_VENDOR).set_subcommand(S_VENDOR_FILTER).append_data(bcd, 4).get_packet();
+    }
+    if (edges.size() != 4 || !bcd_valid(edges)) {
+        return resp.set_ng().get_packet();
+    }
+    int32_t low  = bcd4_be(edges.substr(0, 2));
+    int32_t high = bcd4_be(edges.substr(2, 2));
+    if (low >= high || high > 6000) {
+        return resp.set_ng().get_packet();
+    }
+    /* CW and CW-R: the filter is one width centred on the key tone, and both
+     * edges write that same width, so the edge written last would win and
+     * one on the wrong side of the key tone gave a negative width (clipped
+     * to about 1 Hz, answered FB). Only the high edge is used: width =
+     * 2 x (high - key tone), or above 2 x key tone low 0 and high as given
+     * (the filter's own CW rule); NG when it is not above the key tone. */
+    x6100_mode_t mode = (x6100_mode_t)cfg.cur.mode()->get();
+    if (mode == x6100_mode_cw || mode == x6100_mode_cwr) {
+        if (high <= cfg.cw.key_tone()->get()) {
+            return resp.set_ng().get_packet();
+        }
+        cfg.filter.high()->set(high);
+        return resp.set_ok().get_packet();
+    }
+    /* in the order that never puts low above high on the way (as FT8 does),
+     * or the validation would clip the first edge to the old other one */
+    if (low < cfg.filter.high()->get()) {
+        cfg.filter.low()->set(low);
+        cfg.filter.high()->set(high);
+    } else {
+        cfg.filter.high()->set(high);
+        cfg.filter.low()->set(low);
+    }
+    return resp.set_ok().get_packet();
+}
+
+// 7E 02: notch (DNF), the radio's own parameters and ranges:
+//   read   7E 02                   -> 7E 02 ON AU CC CC WW WW
+//   write  7E 02 ON AU CC CC WW WW -> FB, or FA
+// ON, AU: DNF on and AUTO, 00/01; CC CC: centre in Hz (100-3000), WW WW:
+// width in Hz (10-100). No CI-V command reached the notch (16 41 / 16 48
+// answer NG). All four are always written: centre and width first, then
+// AUTO, then ON, so the notch comes on where it belongs. The radio's own
+// observers pass them to the BASE and redraw the notch.
+static std::string_view handle_vendor_dnf(const CivPacketView &request, CivTxPacker &resp) {
+    std::string_view d = request.get_subcommand_data();
+    if (d.size() == 0) {
+        uint8_t out[6];
+        out[0] = cfg.dsp.dnf()->get() ? 1 : 0;
+        out[1] = cfg.dsp.dnf_auto()->get() ? 1 : 0;
+        to_bcd_be(out + 2, (uint64_t)std::max<int32_t>(0, cfg.dsp.dnf_center()->get()), 4);
+        to_bcd_be(out + 4, (uint64_t)std::max<int32_t>(0, cfg.dsp.dnf_width()->get()), 4);
+        return resp.set_command(C_VENDOR).set_subcommand(S_VENDOR_DNF).append_data(out, 6).get_packet();
+    }
+    if (d.size() != 6) {
+        return resp.set_ng().get_packet();
+    }
+    uint8_t on = (uint8_t)d[0], au = (uint8_t)d[1];
+    if (on > 1 || au > 1 || !bcd_valid(d.substr(2, 4))) {
+        return resp.set_ng().get_packet();
+    }
+    int32_t center = bcd4_be(d.substr(2, 2));
+    int32_t width  = bcd4_be(d.substr(4, 2));
+    if (center < 100 || center > 3000 || width < 10 || width > 100) {
+        return resp.set_ng().get_packet();
+    }
+    cfg.dsp.dnf_center()->set(center);
+    cfg.dsp.dnf_width()->set(width);
+    cfg.dsp.dnf_auto()->set(au);
+    cfg.dsp.dnf()->set(on);
+    return resp.set_ok().get_packet();
+}
+
+// 7E 03 NN: station identity, read only, one field per request:
+//   7E 03 NN -> 7E 03 NN <text>
+// NN: 00 callsign, 01 locator (qth), 02 operator's town (op_qth), 03
+// operator's name. <text>: the stored string, UTF-8, no terminator, at most
+// 32 bytes (cut without splitting a character), nothing if not set;
+// FD/FE/FF and control bytes become '?'. NG with no NN, NN > 03 or any byte
+// after NN (a write: the identity is changed on the radio only). A client's
+// macros (MYCALL, MYLOC...) take it from the radio, one source. One field
+// per request: the CI-V answer buffer is 64 bytes on both ports and
+// CivTxPacker does not check the length.
+#define STATION_TEXT_MAX 32
+static std::string_view handle_vendor_station(const CivPacketView &request, CivTxPacker &resp) {
+    std::string_view d = request.get_subcommand_data();
+    if (d.size() != 1) {
+        return resp.set_ng().get_packet();
+    }
+    uint8_t field = (uint8_t)d[0];
+    std::string text;
+    switch (field) {
+        case 0x00: text = cfg.callsign()->get(); break;
+        case 0x01: text = cfg.qth()->get(); break;
+        case 0x02: text = cfg.op_qth()->get(); break;
+        case 0x03: text = cfg.op_name()->get(); break;
+        default:   return resp.set_ng().get_packet();
+    }
+    size_t n = std::min(text.size(), (size_t)STATION_TEXT_MAX);
+    if (n < text.size()) {
+        /* do not split a UTF-8 character: back while the next byte
+         * would be a continuation byte (10xxxxxx) */
+        while (n > 0 && ((uint8_t)text[n] & 0xC0) == 0x80) n--;
+    }
+    uint8_t out[1 + STATION_TEXT_MAX];
+    out[0] = field;
+    for (size_t i = 0; i < n; i++) {
+        uint8_t c = (uint8_t)text[i];
+        out[1 + i] = (c >= 0xFD || c < 0x20 || c == 0x7F) ? '?' : c;
+    }
+    return resp.set_command(C_VENDOR).set_subcommand(S_VENDOR_STATION).append_data(out, 1 + n).get_packet();
+}
+
+// 7E 04: TX meter, read only:
+//   7E 04 -> 7E 04 TX PP PP SS SS AA AA
+// TX: 01 in TX, 00 in RX; PP PP power in tenths of a watt, SS SS SWR in
+// hundredths, AA AA ALC in tenths as the radio shows it (10 - BASE value).
+// The last values from the BASE, not low-passed and the SWR not cut at 5;
+// kept after TX, zero before any. NG with any byte after 04. 15 11 answers
+// no data (and its uint8_t overflows above ~8 W) and 15 12 reads very high
+// at SWR 1.0; they are left as they are for the programs that use them.
+static uint16_t meter_bcd_val(float v, float scale, int max) {
+    long n = lroundf(v * scale);
+    if (n < 0) n = 0;
+    if (n > max) n = max;
+    return (uint16_t)n;
+}
+
+static std::string_view handle_vendor_txmeter(const CivPacketView &request, CivTxPacker &resp) {
+    if (request.get_subcommand_data().size() != 0) {
+        return resp.set_ng().get_packet();
+    }
+    float pwr = 0.0f, swr = 0.0f, alc = 0.0f;
+    if (g_ports->telemetry->tx_info_raw) {
+        g_ports->telemetry->tx_info_raw(&pwr, &swr, &alc);
+    }
+    uint8_t out[7];
+    out[0] = g_ports->radio->is_rx() ? 0 : 1;
+    to_bcd_be(out + 1, meter_bcd_val(pwr, 10.0f, 9999), 4);
+    to_bcd_be(out + 3, meter_bcd_val(swr, 100.0f, 9999), 4);
+    to_bcd_be(out + 5, meter_bcd_val(alc, 10.0f, 100), 4);
+    return resp.set_command(C_VENDOR).set_subcommand(S_VENDOR_TXMETER).append_data(out, 7).get_packet();
+}
+
+// 7E 05: radio busy, read only:
+//   7E 05 -> 7E 05 BB      BB: 00 free (main screen), 01 an app is open
+// NG with any byte after 05. An app open on the radio holds mode, filter
+// and frequency, and a network client changing them fights it (WeFax open:
+// voice from the client went out in USB-D); the client can pause while the
+// radio is busy. The state comes from radio_busy.c (UI thread) through the
+// radio port; a port without is_busy reads free.
+static std::string_view handle_vendor_busy(const CivPacketView &request, CivTxPacker &resp) {
+    if (request.get_subcommand_data().size() != 0) {
+        return resp.set_ng().get_packet();
+    }
+    uint8_t bb = (g_ports->radio->is_busy && g_ports->radio->is_busy()) ? 1 : 0;
+    return resp.set_command(C_VENDOR).set_subcommand(S_VENDOR_BUSY).append_byte(bb).get_packet();
+}
+
+// 7E 06: ATU state as the radio's ATU label shows it, read only:
+//   7E 06 -> 7E 06 EN MM
+// EN: the ATU is on (cfg.atu_enabled(), the ATU key, as 1C 01); MM: a
+// tuning memory is loaded for the current antenna and frequency
+// (cfg_atu_is_loaded(): the label white rather than orange), 00 whenever
+// the ATU is off. Both are read under their own locks. NG with any byte
+// after 06.
+static std::string_view handle_vendor_atu(const CivPacketView &request, CivTxPacker &resp) {
+    if (request.get_subcommand_data().size() != 0) {
+        return resp.set_ng().get_packet();
+    }
+    uint8_t out[2];
+    out[0] = cfg.atu_enabled()->get() ? 1 : 0;
+    out[1] = cfg_atu_is_loaded() ? 1 : 0;
+    return resp.set_command(C_VENDOR).set_subcommand(S_VENDOR_ATU).append_data(out, 2).get_packet();
+}
+
+std::string_view handle_vendor_x7e(const CivPacketView &request, CivTxPacker &resp) {
+    if (request.get_command_data().size() < 1) {
+        return civ::detail::set_unsupported(request, resp);
+    }
+    switch (request.get_subcommand()) {
+        case S_VENDOR_FILTER:  return handle_vendor_filter(request, resp);
+        case S_VENDOR_DNF:     return handle_vendor_dnf(request, resp);
+        case S_VENDOR_STATION: return handle_vendor_station(request, resp);
+        case S_VENDOR_TXMETER: return handle_vendor_txmeter(request, resp);
+        case S_VENDOR_BUSY:    return handle_vendor_busy(request, resp);
+        case S_VENDOR_ATU:     return handle_vendor_atu(request, resp);
+        default:               return civ::detail::set_unsupported(request, resp);
+    }
 }
 
 // ============================================================================
