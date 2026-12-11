@@ -158,7 +158,7 @@ read:   FE FE A4 E0 7E 05 FD  ->  FE FE E0 A4 7E 05 BB FD
 ## `7E 06`: ATU state (read only)
 
 What the radio's ATU label shows. Switch the ATU on and off with the Icom
-command `1C 01` (`00` off, `01` on).
+command `1C 01` (`00` off, `01` on; only in RX).
 
 ```
 read:   FE FE A4 E0 7E 06 FD  ->  FE FE E0 A4 7E 06 EN MM FD
