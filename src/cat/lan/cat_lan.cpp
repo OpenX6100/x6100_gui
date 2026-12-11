@@ -151,6 +151,14 @@ static std::atomic<bool> lan_local_ptt{false};
 // client's until its 1C 00 00 or the end of its session. The serial/USB CAT
 // is unchanged (set_ptt). Record mode (x6100_voice_rec) is not set: with it
 // the radio did not go into TX (bt_audio.c).
+// Settings > Network TX audio: "Computer" (0, the default) offers TX audio
+// to the client and keys the modem as above; "Radio mic" (1) offers none and
+// treats every client as one that sends none, so the network PTT keys the
+// radio's mic/line input, as OpenX6100 did before network TX audio. wfview
+// always asks for TX audio when it is offered and has no switch for it, so
+// the choice has to be on the radio. Read at each stream request: a change
+// applies at the next connection.
+static bool lan_tx_radio_mic(void) { return cfg.lan_tx_audio()->get() == 1; }
 static bool lan_client_tx_audio(void) { return audio_tx_rate > 0; }
 static bool lan_tx_audio_usable(void) { return audio_tx_rate > 0 && audio_tx_codec == LAN_CODEC_LPCM16; }
 
@@ -661,8 +669,12 @@ static void send_capabilities(void) {
     // TX audio from the client: every sample rate, as wfview's own server
     // says (wfview's icomserver.cpp). With 0, wfview takes it that the
     // radio has no TX audio and never sends any (icomudphandler.cpp).
-    rad->txsample = 0x8b01;
-    rad->enablea  = 0x01;
+    // Settings > Network TX audio = Radio mic: none offered, so wfview
+    // sends none and its PTT keys the radio's mic/line input (set_ptt()).
+    if (!lan_tx_radio_mic()) {
+        rad->txsample = 0x8b01;
+        rad->enablea  = 0x01;
+    }
 
     send_tracked(fd_control, buf, sizeof(buf), &client_ctrl);
 }
@@ -706,8 +718,11 @@ static void handle_conninfo_packet(const uint8_t *buf, size_t len) {
         // Its TX audio (0 Hz: none): the player plays it at this rate. wfview
         // fills txsample even with TX audio off: txenable says whether it
         // sends any.
-        uint32_t rate  = in->txenable ? ntohl(in->txsample) : 0;
-        uint8_t  codec = in->txenable ? in->txcodec : 0;
+        // Settings > Network TX audio = Radio mic: as if it asked for none,
+        // also for a client that asks anyway.
+        bool     tx    = in->txenable && !lan_tx_radio_mic();
+        uint32_t rate  = tx ? ntohl(in->txsample) : 0;
+        uint8_t  codec = tx ? in->txcodec : 0;
         bool changed = rate != audio_tx_rate || codec != audio_tx_codec;
         if (changed && lan_ptt_active)
             lan_ptt_release("TX audio changed");

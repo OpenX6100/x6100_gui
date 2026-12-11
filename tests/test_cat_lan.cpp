@@ -564,6 +564,34 @@ TEST_CASE("Network CAT: the radio tells the client it takes TX audio", "[cat][la
     cat_lan_destruct();
 }
 
+TEST_CASE("Network CAT: with Network TX audio = Radio mic the radio offers no TX audio", "[cat][lan]") {
+    TestDbGuard     db;
+    SettingsManager mgr;
+    REQUIRE(store_save<int32_t>(StorageType::GLOBAL, 0, "band_id", 5) == SUCCESS);
+    mgr.init_load();
+    cfg_set_instance(&mgr);
+    civ_set_ports(&ports);
+    REQUIRE(cat_lan_init(&ports) == 0);
+    mgr.p_lan_tx_audio.set(1);
+
+    Client ctrl("127.0.0.1", 0x980);
+    ctrl.hello();
+    ctrl.login("root", "root");
+    REQUIRE(ctrl.login_answer() == 1);
+    ctrl.token();
+    std::vector<uint8_t> caps;
+    REQUIRE(Client::has(ctrl.replies(), CAPABILITIES_SIZE + RADIO_CAP_SIZE, &caps));
+    // txsample < 2: wfview sends no TX audio, and its PTT keys the radio's mic
+    const radio_cap_packet_t *rad = (const radio_cap_packet_t *)(caps.data() + CAPABILITIES_SIZE);
+    CHECK(rad->txsample < 2);
+    CHECK(rad->enablea == 0);
+
+    ctrl.control(CONTROL, CTL_TYPE_CLOSE);
+    settle();
+    mgr.p_lan_tx_audio.set(0);
+    cat_lan_destruct();
+}
+
 TEST_CASE("Network CAT: TX from the network in the other cases", "[cat][lan]") {
     TestDbGuard     db;
     SettingsManager mgr;
@@ -747,6 +775,20 @@ TEST_CASE("Network CAT: TX from the network in the other cases", "[cat][lan]") {
         CHECK(audio_sent == played + 1);
         st.ctrl.control(CONTROL, CTL_TYPE_CLOSE);
         settle();
+    }
+
+    SECTION("Settings > Network TX audio = Radio mic: a client that sends TX audio keys the microphone") {
+        mgr.p_lan_tx_audio.set(1);
+        Station st(0x1400);            // asks for TX audio, as wfview always does
+        int mics = mic_ptt_on, keys = ptt_on;
+        st.civ.ptt_on_frame();
+        CHECK(ptt_answer(st.civ) == 0xFB);
+        CHECK(mic_ptt_on == mics + 1); // the radio's mic/line input
+        CHECK(ptt_on == keys);         // not the modem
+        st.ctrl.control(CONTROL, CTL_TYPE_CLOSE);
+        settle();
+        CHECK_FALSE(radio_tx);
+        mgr.p_lan_tx_audio.set(0);
     }
 
     SECTION("a client that leaves TX audio off (txenable 0) keys the microphone") {

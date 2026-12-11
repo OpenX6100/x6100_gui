@@ -519,6 +519,23 @@ static void make_charger(SettingsPage &page) {
     page.row++;
 }
 
+/***** NETWORK TX AUDIO *****/
+
+/* What a network CAT client (wfview, ...) transmits with: the computer's
+ * audio sent over the network, or the radio's own mic/line input. Applies
+ * at the next connection. */
+static void make_lan_tx_audio(SettingsPage &page) {
+    page.label("Network TX audio");
+
+    lv_obj_t *obj = page.dropdown_int(page.grid, *cfg.lan_tx_audio(), " Computer \n Radio mic ");
+
+    lv_obj_set_size(obj, SMALL_6, 56);
+    lv_obj_set_grid_cell(obj, LV_GRID_ALIGN_START, 1, 6, LV_GRID_ALIGN_CENTER, page.row, 1);
+    lv_obj_center(obj);
+
+    page.row++;
+}
+
 /***** TRANSVERTER *****/
 
 static void transverter_update_cb(lv_event_t *e) {
@@ -649,6 +666,9 @@ void make_general_page(SettingsPage &page) {
     }
 
     make_charger(page);
+    page.delimiter();
+
+    make_lan_tx_audio(page);
     page.delimiter();
 
     make_transverter(page, *cfg.transverter.t0_from(), *cfg.transverter.t0_to(), *cfg.transverter.t0_shift());
