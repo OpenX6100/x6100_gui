@@ -697,6 +697,57 @@ TEST_CASE("C_CTL_SCP sub 0x10 returns scope available", "[cat]") {
     }));
 }
 
+TEST_CASE("C_CTL_SCP sub 0x15 span write and read back", "[cat]") {
+    TestDbGuard db;
+    SettingsManager mgr;
+    init_band_5(db, mgr);
+    cfg_set_instance(&mgr);
+
+    auto send = [](const std::vector<uint8_t> &payload) {
+        auto raw = ci_v_frame(C_CTL_SCP, payload);
+        CivPacketView req(raw.data(), raw.size());
+        uint8_t txBuf[256];
+        CivTxPacker packer(txBuf, 0xE0, LOCAL_ADDRESS);
+        return to_bytes(process_civ_message(req, packer));
+    };
+
+    // 25 kHz (half the 50 kHz span of zoom 2), 5 BCD bytes, least significant first
+    REQUIRE(send({0x15, 0x00, 0x00, 0x50, 0x02, 0x00, 0x00}) == std::vector<uint8_t>({
+        0xFE, 0xFE, 0xE0, LOCAL_ADDRESS, CODE_OK, 0xFD
+    }));
+    REQUIRE(send({0x15, 0x00}) == std::vector<uint8_t>({
+        0xFE, 0xFE, 0xE0, LOCAL_ADDRESS, C_CTL_SCP, 0x15, 0x00, 0x00, 0x50, 0x02, 0x00, 0x00, 0xFD
+    }));
+}
+
+TEST_CASE("C_CTL_SCP sub 0x15 with no data or a short or zero span is NG and changes nothing", "[cat]") {
+    TestDbGuard db;
+    SettingsManager mgr;
+    init_band_5(db, mgr);
+    cfg_set_instance(&mgr);
+
+    auto send = [](const std::vector<uint8_t> &payload) {
+        auto raw = ci_v_frame(C_CTL_SCP, payload);
+        CivPacketView req(raw.data(), raw.size());
+        uint8_t txBuf[256];
+        CivTxPacker packer(txBuf, 0xE0, LOCAL_ADDRESS);
+        return to_bytes(process_civ_message(req, packer));
+    };
+    const std::vector<uint8_t> ng = {0xFE, 0xFE, 0xE0, LOCAL_ADDRESS, CODE_NG, 0xFD};
+
+    REQUIRE(send({0x15, 0x00, 0x00, 0x50, 0x02, 0x00, 0x00}) == std::vector<uint8_t>({
+        0xFE, 0xFE, 0xE0, LOCAL_ADDRESS, CODE_OK, 0xFD
+    }));
+    // FE FE A4 E0 27 15 FD used to end the GUI (substr(1) on empty data)
+    REQUIRE(send({0x15}) == ng);
+    REQUIRE(send({0x15, 0x00, 0x00, 0x50}) == ng);                            // short
+    REQUIRE(send({0x15, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00}) == ng);          // span 0
+    REQUIRE(send({0x15, 0x00, 0x00, 0x50, 0x02, 0x00, 0x00, 0x00}) == ng);    // long
+    REQUIRE(send({0x15, 0x00}) == std::vector<uint8_t>({
+        0xFE, 0xFE, 0xE0, LOCAL_ADDRESS, C_CTL_SCP, 0x15, 0x00, 0x00, 0x50, 0x02, 0x00, 0x00, 0xFD
+    }));
+}
+
 TEST_CASE("C_CTL_SCP sub 0x1A sweep speed write/read round-trip", "[cat]") {
     TestDbGuard db;
     SettingsManager mgr;
