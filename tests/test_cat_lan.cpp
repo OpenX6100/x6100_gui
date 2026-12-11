@@ -194,6 +194,18 @@ struct Client {
         send(AUDIO, b, sizeof(b));
     }
 
+    // Any CI-V frame on the CI-V port, wrapped as wfview does
+    void civ_frame(const std::vector<uint8_t> &frame) {
+        std::vector<uint8_t> b(PING_SIZE + frame.size(), 0);
+        ping_packet_t       *h = (ping_packet_t *)b.data();
+        h->len     = b.size();
+        h->sentid  = id;
+        h->reply   = 0xC1;
+        h->datalen = frame.size();
+        std::memcpy(b.data() + PING_SIZE, frame.data(), frame.size());
+        send(CIV, b.data(), b.size());
+    }
+
     void retransmit_request(uint16_t port) {
         control_packet_t p{};
         p.len    = sizeof(p);
@@ -205,6 +217,81 @@ struct Client {
 };
 
 } // namespace
+
+TEST_CASE("Network CAT: a CI-V frame without data (6 bytes) is answered, as on the serial port", "[cat][lan]") {
+    TestDbGuard     db;
+    SettingsManager mgr;
+    REQUIRE(store_save<int32_t>(StorageType::GLOBAL, 0, "band_id", 5) == SUCCESS);
+    mgr.init_load();
+    cfg_set_instance(&mgr);
+    civ_set_ports(&ports);
+    REQUIRE(cat_lan_init(&ports) == 0);
+
+    Client ctrl("127.0.0.1", 0x700), civ("127.0.0.1", 0x701);
+    ctrl.hello();
+    ctrl.login("root", "root");
+    REQUIRE(ctrl.login_answer() == 1);
+    ctrl.token();
+    ctrl.replies();
+    ctrl.stream();
+    ctrl.replies();
+    civ.control(CIV, 0x03);
+    civ.replies();
+
+    // The CI-V frames in the replies (FE FE xx A4 ... FD, to any address)
+    auto frames = [&civ]() {
+        std::vector<std::vector<uint8_t>> out;
+        for (auto &p : civ.replies()) {
+            if (p.size() <= PING_SIZE + 5) continue;
+            const uint8_t *f = p.data() + PING_SIZE;
+            if (f[0] == 0xFE && f[1] == 0xFE && f[3] == 0xA4 && p.back() == 0xFD)
+                out.emplace_back(f, f + (p.size() - PING_SIZE));
+        }
+        return out;
+    };
+
+    // 11: read the attenuator -> FE FE E0 A4 11 00 FD (off on a fresh database)
+    civ.civ_frame({0xFE, 0xFE, 0xA4, 0xE0, 0x11, 0xFD});
+    auto r = frames();
+    REQUIRE(r.size() == 1);
+    CHECK(r[0] == std::vector<uint8_t>({0xFE, 0xFE, 0xE0, 0xA4, 0x11, 0x00, 0xFD}));
+
+    // Every 6-byte command the serial port answers gets an answer here too
+    for (uint8_t cmd : {0x03, 0x04, 0x07, 0x0F, 0x10, 0x11}) {
+        civ.civ_frame({0xFE, 0xFE, 0xA4, 0xE0, cmd, 0xFD});
+        CHECK(frames().size() == 1);
+    }
+
+    // Not a whole frame, or an answer rather than a command: no answer, and
+    // nothing read past the data (1A 01 without FD used to read an empty view)
+    for (const std::vector<uint8_t> &bad : std::vector<std::vector<uint8_t>>{
+             {0xFE, 0xFE, 0xA4, 0xE0, 0x1A, 0x01},       // no FD
+             {0xFE, 0xFE, 0xA4, 0xE0, 0x27, 0x15},       // no FD
+             {0x00, 0xFE, 0xA4, 0xE0, 0x03, 0xFD},       // no preamble
+             {0xFE, 0xFE, 0xA4, 0xE0, 0xFB, 0xFD},       // OK from the client
+             {0xFE, 0xFE, 0xA4, 0xE0, 0xFA, 0xFD},       // NG from the client
+             {0xFE, 0xFE, 0xE0, 0xA4, 0xFB, 0xFD},       // the radio's OK echoed back
+             {0xFE, 0xFE, 0xE0, 0xA4, 0xFA, 0xFD},       // the radio's NG echoed back
+             {0xFE, 0xFE, 0xE0, 0xA4, 0x11, 0x00, 0xFD}}) { // the radio's own answer echoed back
+        civ.civ_frame(bad);
+        CHECK(frames().empty());
+    }
+
+    // As the serial port: extra FE preamble bytes are skipped, and the frame
+    // ends at the first FD (an FD inside makes the rest a separate, ignored part)
+    civ.civ_frame({0xFE, 0xFE, 0xFE, 0xA4, 0xE0, 0x11, 0xFD});
+    r = frames();
+    REQUIRE(r.size() == 1);
+    CHECK(r[0] == std::vector<uint8_t>({0xFE, 0xFE, 0xE0, 0xA4, 0x11, 0x00, 0xFD}));
+    civ.civ_frame({0xFE, 0xFE, 0xA4, 0xE0, 0x11, 0xFD, 0x00, 0xFD});
+    r = frames();
+    REQUIRE(r.size() == 1);
+    CHECK(r[0] == std::vector<uint8_t>({0xFE, 0xFE, 0xE0, 0xA4, 0x11, 0x00, 0xFD}));
+
+    ctrl.control(CONTROL, CTL_TYPE_CLOSE);
+    settle();
+    cat_lan_destruct();
+}
 
 TEST_CASE("Network CAT: nothing without the login, and only the logged-in station", "[cat][lan]") {
     TestDbGuard     db;

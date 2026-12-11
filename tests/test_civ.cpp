@@ -207,7 +207,7 @@ TEST_CASE("C_SET_FREQ sets frequency from 5-byte BCD", "[cat]") {
 
 // ---- C_RD_MODE (0x04) ------------------------------------------------------
 
-TEST_CASE("C_RD_MODE reads current mode as 2 bytes", "[cat]") {
+TEST_CASE("C_RD_MODE reads the current mode and filter 01", "[cat]") {
     TestDbGuard db;
     SettingsManager mgr;
     init_band_5(db, mgr);
@@ -220,7 +220,14 @@ TEST_CASE("C_RD_MODE reads current mode as 2 bytes", "[cat]") {
     auto sv = process_civ_message(req, packer);
 
     REQUIRE(to_bytes(sv) == std::vector<uint8_t>({
-        0xFE, 0xFE, 0xE0, LOCAL_ADDRESS, C_RD_MODE, M_USB, M_USB, 0xFD
+        0xFE, 0xFE, 0xE0, LOCAL_ADDRESS, C_RD_MODE, M_USB, 0x01, 0xFD
+    }));
+
+    // LSB is mode 00: the filter byte stays 01
+    mgr.cp_cur_mode.set(x6100_mode_lsb);
+    CivTxPacker packer2(txBuf, 0xE0, LOCAL_ADDRESS);
+    REQUIRE(to_bytes(process_civ_message(req, packer2)) == std::vector<uint8_t>({
+        0xFE, 0xFE, 0xE0, LOCAL_ADDRESS, C_RD_MODE, 0x00, 0x01, 0xFD
     }));
 }
 
