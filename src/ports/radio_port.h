@@ -14,4 +14,6 @@ typedef struct {
     void (*set_freq)(int32_t freq);
     void (*set_modem)(bool on);
     void (*set_pwr)(float w);
+    // An app is open on the radio (CAT 7E 05). May be NULL (never busy).
+    bool (*is_busy)(void);
 } radio_port_t;
