@@ -364,15 +364,14 @@ static void band_down_cb(button_data_t *b)
 
 /*
  * The timestamp a spot carries is the start of the slot it was heard
- * in, not the moment decoding finished. Decoding runs after the window
- * closes, roughly 116 s in, so rounding the current time down to the
- * previous even minute gives the right label.
+ * in, not the moment decoding finished: FST4W's decode can end in the
+ * next slot.
  */
-static void slot_time_str(char *out, size_t out_sz)
+static void slot_time_str(int64_t slot, char *out, size_t out_sz)
 {
     char date[16], hhmm[16];
 
-    wspr_net_slot_time(date, hhmm);   /* the time WSPRnet gets too */
+    wspr_net_slot_time(slot, date, hhmm);   /* the time WSPRnet gets too */
     snprintf(out, out_sz, "%s", hhmm);
 }
 
@@ -389,7 +388,7 @@ static void on_spot(const wspr_spot_t *spot, void *ctx)
     memset(&cd, 0, sizeof(cd));
     cd.cell_type = CELL_RX_MSG;
 
-    slot_time_str(when, sizeof(when));
+    slot_time_str(spot->slot, when, sizeof(when));
 
     /*
      * SNR and distance are drawn separately by table_view, right

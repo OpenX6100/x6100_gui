@@ -40,7 +40,9 @@
 #define NFA     1365.0
 #define NFB     1635.0
 #define MINSYNC 1.20f
-#define MAXCAND 60                          /* WSJT-X: 200; CPU time here */
+#define MAXCAND 200                         /* as WSJT-X: a strong WSPR signal
+                                             * takes several, and with 60 a
+                                             * few of them hid a weak FST4W */
 
 /* SNR: WSJT-X scales xsig/base by 390 for FST4W-120. Its spectrum and
  * symbol sums are on another scale than this baseband's, so this factor
@@ -805,6 +807,7 @@ int fst4w_decode(const float *re, const float *im, long n, double center,
             float            bm[4][2 * NN], s4[NN][4];
             bool             done   = false;
 
+            if (stop && stop(ctx)) goto out;
             if (is0 < 0 || is0 + NN * NSS > NFFT2) continue;
             if (!bitmetrics(&d, d.c2 + is0, bm, s4)) continue;
 
@@ -814,6 +817,7 @@ int fst4w_decode(const float *re, const float *im, long n, double center,
                 int          nh, ones = 0, dupe = 0;
                 fst4w_spot_t sp;
 
+                if (stop && stop(ctx)) goto out;
                 for (int i = 0; i < 60; i++) {
                     llr[i]       = bm[itry][16 + i];
                     llr[60 + i]  = bm[itry][92 + i];

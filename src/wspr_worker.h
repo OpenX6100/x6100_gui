@@ -49,6 +49,7 @@ typedef struct {
     float dt_s;          /* start relative to 1 s into the slot (DT) */
     int   errors;        /* bit mismatches, lower is better */
     uint8_t mode;        /* wspr_spot_mode_t */
+    int64_t slot;        /* start of the slot it was heard in, Unix time */
 } wspr_spot_t;
 
 typedef struct wspr_worker_s wspr_worker_t;
@@ -57,8 +58,13 @@ typedef struct {
     /* One decoded spot. May fire zero or more times per slot. */
     void (*on_spot)(const wspr_spot_t *spot, void *ctx);
 
-    /* Receive window closed and decoding finished. */
-    void (*on_slot_end)(void *ctx);
+    /*
+     * The slot that started at `slot` (Unix time) is decoded, WSPR and
+     * FST4W: all its spots have been passed on. The FST4W decode can run
+     * into the next slot, so this can come after that slot has started,
+     * and after a transmission in it.
+     */
+    void (*on_slot_end)(int64_t slot, void *ctx);
 
     /*
      * One line of spectrum for a waterfall display, ordered by
@@ -114,9 +120,10 @@ bool wspr_worker_time_is_synced(void);
 float wspr_worker_slot_progress(void);
 
 /*
- * Seconds the last slot took to decode. The decoder has from the end of
- * collection (114.5 s) to the next slot (120 s); shown on the status
- * line so a slow decode is visible on the radio.
+ * Seconds the last slot took to decode, the longer of the WSPR and the
+ * FST4W decode. WSPR's has from the end of collection (114.5 s) to the
+ * next slot (120 s), FST4W's 45 s; shown on the status line so a slow
+ * decode is visible on the radio.
  */
 float wspr_worker_last_decode_s(void);
 

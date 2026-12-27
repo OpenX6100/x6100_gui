@@ -718,8 +718,8 @@ candidate search, sync, bit metrics, the (240,74) LDPC code with its
 ordered-statistics decoder, the 50-bit messages), run on a thread of its
 own on a copy of the WSPR worker's baseband.
 **Look hard at:** the thread's start, stop and hand-over of spots in
-wspr_worker.c; the decode's deadline (its spots must land in their own
-slot); array bounds in the bit metrics and the OSD.
+wspr_worker.c; a decode that runs into the next slot (its spots must keep
+their own slot's time, also after a transmission); array bounds in the bit metrics and the OSD.
 
 ```files
 src/fst4w_decode.c

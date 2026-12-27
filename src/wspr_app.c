@@ -67,7 +67,7 @@ static uint8_t          cfg_tx_period = 0;
 static uint16_t         cfg_tx_mw = WSPR_PWR_DEFAULT_MW;
 
 static volatile bool    transmitting = false;
-static volatile bool    sent_in_slot = false;  /* for WSPRnet's report */
+static int64_t          sent_slot = -1;        /* the slot we last sent in (worker thread) */
 static volatile uint32_t dial_hz = 0;          /* set by the window   */
 static volatile bool     rx_only = false;      /* set by the window   */
 
@@ -332,7 +332,7 @@ static void on_spot(const wspr_spot_t *spot, void *ctx)
         ui.on_spot(spot, ui.ctx);
 }
 
-static void on_slot_end(void *ctx)
+static void on_slot_end(int64_t slot, void *ctx)
 {
     char text[64];
     wspr_net_station_t me;
@@ -340,8 +340,7 @@ static void on_slot_end(void *ctx)
     (void)ctx;
 
     get_station(&me);
-    wspr_net_slot_end(&me, sent_in_slot);
-    sent_in_slot = false;
+    wspr_net_slot_end(&me, sent_slot == slot);
 
     snprintf(text, sizeof(text), "Slot decoded: %u spot%s in %.1f s",
              (unsigned)slot_spots, slot_spots == 1 ? "" : "s",
@@ -460,7 +459,8 @@ static void transmit_message(void)
 
     tx_stop = false;
     transmitting = true;
-    sent_in_slot = true;
+    sent_slot = (int64_t)time(NULL);
+    sent_slot -= sent_slot % 120;
     radio_set_modem(true);
 
     for (k = 0; k < WSPR_SYMBOLS && !tx_abort && !tx_stop; k++) {

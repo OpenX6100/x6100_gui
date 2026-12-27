@@ -72,9 +72,8 @@
 /*
  * FST4W: collection must have started within this much of the slot's
  * start (the decoder's time search covers 0-3 s), the decode gives up
- * this long after it started, so its spots still land in the slot that
- * wspr_net_slot_time() names (up to a minute into the next), and this
- * many of its spots wait for the worker to pass them on.
+ * this long after it started, well before the next slot's, and this many
+ * of its spots wait for the worker to pass them on.
  */
 #define FST4W_LATE_MAX_S   1.0f
 #define FST4W_DECODE_MAX_S 45.0
@@ -115,6 +114,12 @@ struct wspr_worker_s {
     bool            collecting;
     float           bb_late_s;      /* collection started this far into the slot */
 
+    /* The slot being decoded. It ends (on_slot_end) when both decodes are
+     * done; FST4W's may still run in the next slot (finish_slot()). */
+    int64_t         slot;           /* its start, Unix time */
+    bool            slot_open;
+    float           wspr_dec_s;     /* what WSPR's decode took */
+
     /* FST4W-120 shares the slot and the baseband: a copy of it is decoded
      * on a thread of its own (fst4w_decode.c), next to WSPR's decode on
      * this one, and its spots are handed back here (f4_* functions). */
@@ -128,6 +133,7 @@ struct wspr_worker_s {
     bool            f4_busy;        /* one being decoded */
     float           f4_late_s;      /* its bb_late_s */
     struct timespec f4_t0;          /* when its decode started */
+    float           f4_dec_s;       /* what it took, 0 for a slot without one */
     wspr_spot_t     f4_out[FST4W_MAX_OUT];
     int             f4_n;
 };
@@ -273,6 +279,7 @@ static void spot_trampoline(const wspr_candidate_t *cand,
      * take how promptly collection restarted at the slot boundary. */
     spot.dt_s = (float)(cand->time_offset_s - WSPR_DT_EARLY_S);
     spot.errors = errors;
+    spot.slot = w->slot;
 
     if (w->cb.on_spot)
         w->cb.on_spot(&spot, w->cb.ctx);
@@ -357,16 +364,21 @@ static void f4_spot(const fst4w_spot_t *s, void *ctx)
     pthread_mutex_unlock(&w->f4_mux);
 }
 
-static bool f4_stop(void *ctx)
+/* How long the decode under way has taken (the FST4W thread only). */
+static float f4_seconds(const wspr_worker_t *w)
 {
-    wspr_worker_t  *w = (wspr_worker_t *)ctx;
     struct timespec now;
 
-    if (atomic_load(&w->stop_req))
-        return true;
     clock_gettime(CLOCK_MONOTONIC, &now);
-    return (double)(now.tv_sec - w->f4_t0.tv_sec) +
-           (now.tv_nsec - w->f4_t0.tv_nsec) / 1e9 > FST4W_DECODE_MAX_S;
+    return (float)((double)(now.tv_sec - w->f4_t0.tv_sec) +
+                   (double)(now.tv_nsec - w->f4_t0.tv_nsec) / 1e9);
+}
+
+static bool f4_stop(void *ctx)
+{
+    wspr_worker_t *w = (wspr_worker_t *)ctx;
+
+    return atomic_load(&w->stop_req) || f4_seconds(w) > FST4W_DECODE_MAX_S;
 }
 
 static void *f4_main(void *arg)
@@ -389,8 +401,8 @@ static void *f4_main(void *arg)
         fst4w_decode(w->f4_re, w->f4_im, FST4W_BB_SAMPLES, w->center_hz, f4_spot, f4_stop, w);
 
         pthread_mutex_lock(&w->f4_mux);
-        w->f4_busy = false;
-        pthread_cond_broadcast(&w->f4_cv);
+        w->f4_busy  = false;
+        w->f4_dec_s = f4_seconds(w);
         pthread_mutex_unlock(&w->f4_mux);
     }
     return NULL;
@@ -400,6 +412,9 @@ static void *f4_main(void *arg)
  * with the last one or the slot's start was missed. */
 static void f4_start(wspr_worker_t *w)
 {
+    pthread_mutex_lock(&w->f4_mux);
+    w->f4_dec_s = 0.0f;
+    pthread_mutex_unlock(&w->f4_mux);
     if (!w->f4_started || w->bb_n < FST4W_BB_SAMPLES || w->bb_late_s > FST4W_LATE_MAX_S)
         return;
     pthread_mutex_lock(&w->f4_mux);
@@ -413,39 +428,40 @@ static void f4_start(wspr_worker_t *w)
     pthread_mutex_unlock(&w->f4_mux);
 }
 
-/* Wait for the FST4W decode until the slot's decode deadline (its spots
- * then come with WSPR's, before on_slot_end). */
-static void f4_wait(wspr_worker_t *w)
-{
-    pthread_mutex_lock(&w->f4_mux);
-    while ((w->f4_job || w->f4_busy) && !decode_stop(w)) {
-        struct timespec until;
-
-        clock_gettime(CLOCK_REALTIME, &until);
-        until.tv_nsec += 50 * 1000000L;
-        if (until.tv_nsec >= 1000000000L) {
-            until.tv_sec++;
-            until.tv_nsec -= 1000000000L;
-        }
-        pthread_cond_timedwait(&w->f4_cv, &w->f4_mux, &until);
-    }
-    pthread_mutex_unlock(&w->f4_mux);
-}
-
-/* Pass on what the FST4W thread decoded, on this thread as every
- * callback. A decode that ran past f4_wait() is passed on later. */
-static void f4_deliver(wspr_worker_t *w)
+/*
+ * Pass on what the FST4W thread has decoded so far, on this thread as
+ * every callback, and end the slot once that decode is done (or `now`).
+ * Its spots carry their slot, so one passed on in the next slot, or after
+ * a transmission there, is still listed and uploaded with the right time.
+ */
+static void finish_slot(wspr_worker_t *w, bool now)
 {
     wspr_spot_t out[FST4W_MAX_OUT];
     int         n;
+    bool        done;
+    float       f4_s;
 
+    if (!w->slot_open)
+        return;
     pthread_mutex_lock(&w->f4_mux);
     n = w->f4_n;
     memcpy(out, w->f4_out, sizeof(out[0]) * (size_t)n);
     w->f4_n = 0;
+    done = !w->f4_job && !w->f4_busy;
+    f4_s = w->f4_dec_s;
     pthread_mutex_unlock(&w->f4_mux);
-    for (int i = 0; i < n && w->cb.on_spot; i++)
-        w->cb.on_spot(&out[i], w->cb.ctx);
+
+    for (int i = 0; i < n; i++) {
+        out[i].slot = w->slot;
+        if (w->cb.on_spot)
+            w->cb.on_spot(&out[i], w->cb.ctx);
+    }
+    if (!done && !now)
+        return;
+    w->slot_open  = false;
+    last_decode_s = f4_s > w->wspr_dec_s ? f4_s : w->wspr_dec_s;
+    if (w->cb.on_slot_end)
+        w->cb.on_slot_end(w->slot, w->cb.ctx);
 }
 
 /* ---------- thread body ------------------------------------------------ */
@@ -473,24 +489,27 @@ static void *worker_main(void *arg)
 
         consume_audio(w);
 
+        /* Before anything below: a transmission blocks this loop for
+         * most of a slot, and the slot before it is to be ended first. */
+        finish_slot(w, false);
+
         if (w->collecting && sec >= WSPR_COLLECT_S) {
             /* Window closed: decode what we have, then idle until the
-             * next slot starts. */
+             * next slot starts. FST4W's decode goes on next to it. */
             w->collecting = false;
+            w->slot       = (int64_t)(now.tv_sec - now.tv_sec % 120);
+            w->slot_open  = true;
             f4_start(w);
             {
                 struct timespec t0, t1;
 
                 clock_gettime(CLOCK_MONOTONIC, &t0);
                 decode_slot(w);
-                f4_wait(w);
-                f4_deliver(w);
                 clock_gettime(CLOCK_MONOTONIC, &t1);
-                last_decode_s = (float)(t1.tv_sec - t0.tv_sec) +
+                w->wspr_dec_s = (float)(t1.tv_sec - t0.tv_sec) +
                                 (float)(t1.tv_nsec - t0.tv_nsec) / 1e9f;
             }
-            if (w->cb.on_slot_end)
-                w->cb.on_slot_end(w->cb.ctx);
+            finish_slot(w, false);  /* here already when FST4W was quick */
         }
 
         if (new_slot) {
@@ -508,8 +527,6 @@ static void *worker_main(void *arg)
             tx_fired = true;
         }
 
-        f4_deliver(w);              /* a late FST4W decode */
-
         if (w->cb.on_tick)
             w->cb.on_tick(tx_window, sec, w->cb.ctx);
 
@@ -517,6 +534,8 @@ static void *worker_main(void *arg)
             msleep_interruptible(w, 100);
     }
 
+    /* The window closes: what this slot has so far still counts. */
+    finish_slot(w, true);
     return NULL;
 }
 

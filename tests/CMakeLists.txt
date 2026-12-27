@@ -102,6 +102,16 @@ target_include_directories(test_fst4w PRIVATE ${PROJECT_SOURCE_DIR}/src ${PROJEC
 target_link_libraries(test_fst4w PRIVATE liquid m Catch2::Catch2WithMain)
 add_test(NAME test_fst4w COMMAND $<TARGET_FILE:test_fst4w> --colour-mode=ansi)
 
+# test_wspr_worker: the WSPR worker's slots with a late FST4W decode; its
+# clock is the test's, 25 times as fast
+add_library(wspr_worker_fast STATIC ${PROJECT_SOURCE_DIR}/src/wspr_worker.c)
+target_include_directories(wspr_worker_fast PRIVATE ${PROJECT_SOURCE_DIR}/src)
+target_compile_options(wspr_worker_fast PRIVATE "SHELL:-include ${CMAKE_CURRENT_SOURCE_DIR}/fast_clock.h")
+add_executable(test_wspr_worker test_wspr_worker.cpp)
+target_include_directories(test_wspr_worker PRIVATE ${PROJECT_SOURCE_DIR}/src)
+target_link_libraries(test_wspr_worker PRIVATE wspr_worker_fast m Catch2::Catch2WithMain)
+add_test(NAME test_wspr_worker COMMAND $<TARGET_FILE:test_wspr_worker> --colour-mode=ansi)
+
 # test_navtex_bulletin: the NavTex bulletin assembler on texts
 # (src/navtex/bulletin.c, plain C)
 add_executable(test_navtex_bulletin navtex/bulletin_test.c ${PROJECT_SOURCE_DIR}/src/navtex/bulletin.c)
