@@ -762,6 +762,30 @@ std::string_view handle_rd_sqsm_x15(const CivPacketView &request, CivTxPacker &r
 // 0x16 — Function settings (AGC, NB, NR, etc.)
 // ============================================================================
 
+// 16 12, AGC.  Icom's codes are 01 FAST, 02 MID, 03 SLOW; the X6100 has
+// OFF, SLOW, FAST and AUTO, so 01 FAST and 03 SLOW keep their Icom meaning
+// (flrig, Hamlib), 02 is AUTO in place of MID and 00 is OFF (an
+// extension).  An explicit map: x6100_agc_t is not in Icom's order.
+static uint8_t agc_to_icom(int32_t agc) {
+    switch ((x6100_agc_t)agc) {
+        case x6100_agc_off:  return 0x00;
+        case x6100_agc_fast: return 0x01;
+        case x6100_agc_auto: return 0x02;
+        case x6100_agc_slow: return 0x03;
+        default:             return 0x02;
+    }
+}
+
+static bool icom_to_agc(uint8_t v, x6100_agc_t *agc) {
+    switch (v) {
+        case 0x00: *agc = x6100_agc_off;  return true;
+        case 0x01: *agc = x6100_agc_fast; return true;
+        case 0x02: *agc = x6100_agc_auto; return true;
+        case 0x03: *agc = x6100_agc_slow; return true;
+        default:   return false;
+    }
+}
+
 std::string_view handle_ctl_func_x16(const CivPacketView &request, CivTxPacker &resp) {
     size_t data_size = request.get_command_data().size();
     uint8_t subcmd = request.get_subcommand();
@@ -773,6 +797,8 @@ std::string_view handle_ctl_func_x16(const CivPacketView &request, CivTxPacker &
         switch (subcmd) {
             case 0x02:
                 return after_cmd.append_byte(static_cast<uint8_t>(cfg.cur.pre()->get())).get_packet();
+            case 0x12: // AGC
+                return after_cmd.append_byte(agc_to_icom(cfg.cur.agc()->get())).get_packet();
             case 0x22:
                 return after_cmd.append_byte(static_cast<uint8_t>(cfg.dsp.nb()->get())).get_packet();
             case 0x40:
@@ -795,6 +821,14 @@ std::string_view handle_ctl_func_x16(const CivPacketView &request, CivTxPacker &
             case 0x02:
                 cfg.cur.pre()->set(new_val > 0);
                 break;
+            case 0x12: { // AGC of the current VFO and band, as the AGC key
+                x6100_agc_t agc;
+                if (!icom_to_agc(new_val, &agc)) {
+                    return resp.set_ng().get_packet();
+                }
+                cfg.cur.agc()->set((int32_t)agc);
+                break;
+            }
             case 0x22:
                 cfg.dsp.nb()->set(new_val);
                 break;
@@ -895,6 +929,33 @@ std::string_view handle_ctl_ptt_x1c(const CivPacketView &request, CivTxPacker &r
             }
             return resp.set_command(request.get_command()).set_subcommand(0x00).append_byte(CODE_OK).get_packet();
         }
+    }
+    // 1C 01: the ATU on or off, as a short press of the radio's ATU key
+    // (toggle_atu_enabled() in main_screen.c), but only in RX (the key works
+    // any time): the same global parameter,
+    // whose observers tell the BASE, load the tuning memory for the antenna
+    // and frequency, and redraw the label.  The key's voice and message stay
+    // with the key, as for the other CAT writes.  Never transmits: 02 (start
+    // tuning, the key's long press) is not supported and answers NG.  A write
+    // while the radio transmits or tunes answers NG too.
+    if ((data_size >= 1) && (request.get_subcommand() == 0x01)) {
+        if (data_size == 1) {
+            return resp.set_command(request.get_command()).set_subcommand(0x01)
+                .append_byte(static_cast<uint8_t>(cfg.atu_enabled()->get() ? 1 : 0)).get_packet();
+        }
+        if (data_size == 2) {
+            uint8_t v = static_cast<uint8_t>(request.get_command_data()[1]);
+            // Only in RX: switching the tuner (and loading its memory) with
+            // power on, or in the middle of a tune (is_rx() is false from
+            // ATU_START to the end of the tune), is not for a remote program.
+            // is_rx() follows what the BASE reports, so a key commanded in
+            // the same few milliseconds is not seen yet.
+            if ((v == 0 || v == 1) && g_ports->radio->is_rx()) {
+                cfg.atu_enabled()->set(v);
+                return resp.set_ok().get_packet();
+            }
+        }
+        return resp.set_ng().get_packet();
     }
     return civ::detail::set_unsupported(request, resp);
 }
