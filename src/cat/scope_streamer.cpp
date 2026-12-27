@@ -271,8 +271,19 @@ std::string_view scope_streamer_handle_27(const CivPacketView &req, CivTxPacker 
                         .append_data(bcd, 5)
                         .get_packet();
                 }
+                // Write: 27 15 <receiver> <span, 5 BCD bytes>. Anything else
+                // is NG: 27 15 with no data took this branch and substr(1) on
+                // the empty data threw (std::out_of_range), ending the GUI;
+                // a short span read past the data, and a span of 0 divided
+                // by zero.
+                if (data_size != 7) {
+                    return resp.set_ng().get_packet();
+                }
                 auto data  = req.get_subcommand_data();
                 int32_t new_span = static_cast<int32_t>(from_bcd(data.substr(1), 10));
+                if (new_span <= 0) {
+                    return resp.set_ng().get_packet();
+                }
                 // Set to validate and get actual value
                 int32_t new_zoom = roundf(50'000.0f / new_span);
                 cfg.mode.zoom()->set(new_zoom);
