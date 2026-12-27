@@ -69,6 +69,7 @@ static uint16_t         cfg_tx_mw = WSPR_PWR_DEFAULT_MW;
 static volatile bool    transmitting = false;
 static volatile bool    sent_in_slot = false;  /* for WSPRnet's report */
 static volatile uint32_t dial_hz = 0;          /* set by the window   */
+static volatile bool     rx_only = false;      /* set by the window   */
 
 /* Audio in: one DSP subscription for the life of the process, switched
  * on and off with the application. */
@@ -274,6 +275,9 @@ const char *wspr_app_tx_blocked_reason(void)
 {
     char loc[8];
     char call[PARAM_TEXT_MAX];
+
+    if (rx_only)
+        return "RX only band";
 
     get_callsign(call, sizeof(call));
     if (call[0] == '\0')
@@ -667,6 +671,12 @@ void wspr_app_put_audio_samples(size_t n, float *samples)
         return;
 
     wspr_worker_feed(worker, (unsigned int)n, samples);
+}
+
+/* A receive-only band: the engine never keys (see the header). */
+void wspr_app_set_rx_only(bool on)
+{
+    rx_only = on;
 }
 
 /* The USB dial frequency, for WSPRnet (the window keeps it fixed). */
