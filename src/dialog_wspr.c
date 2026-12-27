@@ -77,6 +77,10 @@
  * window sits 1400 to 1600 Hz above each one. 80 m is the Region 1
  * value, which replaced the older 3592.6 kHz.
  *
+ * 60 m is 5364.7 kHz: WSPR on 5366.1-5366.3 kHz, at the top of the
+ * WRC-15 band (5351.5-5366.5 kHz). The older 5287.2 kHz put it on
+ * 5288.6-5288.8 kHz, outside that band and outside the US channels.
+ *
  * 2 m is omitted deliberately: the radio does not reach it, and an
  * entry that cannot be tuned would only be a trap in the band list.
  */
@@ -88,7 +92,7 @@ typedef struct {
 static const wspr_band_t wspr_bands[] = {
     {"160m",   1836600},
     {"80m",    3568600},
-    {"60m",    5287200},
+    {"60m",    5364700},
     {"40m",    7038600},
     {"30m",   10138700},
     {"20m",   14095600},
