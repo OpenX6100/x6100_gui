@@ -73,6 +73,7 @@
 #include "recorder.h"
 #include "voice.h"
 #include "pubsub_ids.h"
+#include "cat/lan/cat_lan.h"
 #include "cfg/cfg_api.h"
 #include "cfg/memory.h"
 #include "knobs.h"
@@ -730,6 +731,7 @@ static void keypad_lock(const event_keypad_t *kp) {
 static void keypad_ptt(const event_keypad_t *kp) {
     switch (kp->state) {
         case KEYPAD_PRESS:
+            cat_lan_local_ptt();    /* the operator takes over from a network TX */
             diag_set_source("front PTT key");
             radio_set_ptt(true);
             diag_set_source("UI");

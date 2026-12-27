@@ -107,8 +107,11 @@ src/gps.h
 ### A03 · CAT control (USB and network)
 Icom CI-V emulation for PC programs over the USB serial port and the
 network (`cat/lan/`), and the spectrum stream to the PC.
-**Look hard at:** CAT PTT (`0x1C`) keys the mic path, `radio_set_ptt()`;
-a CAT client connecting can key the radio (suspect in the 2026-10-13
+**Look hard at:** CAT PTT (`0x1C`): over USB it keys the mic path
+(`radio_set_ptt()`); over the network it keys the modem with the client's
+TX audio (`radio_set_modem()`), or the mic path with Settings > Network TX
+audio = Radio mic or a client that sends none, and is released when the
+client goes away; a CAT client connecting can key the radio (suspect in the 2026-10-13
 start-up TX); input parsing (lengths, truncated packets); thread safety
 with the GUI.
 

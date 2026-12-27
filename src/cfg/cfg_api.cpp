@@ -49,6 +49,7 @@ static ParamInt *cfg_moni(void) { return param_ref<ParamInt>(cfg_instance().p_mo
 static ParamInt *cfg_ant_id(void) { return param_ref<ParamInt>(cfg_instance().p_ant_id); }
 static ParamInt *cfg_atu_enabled(void) { return param_ref<ParamInt>(cfg_instance().p_atu_enabled); }
 static ParamInt *cfg_cat_baud(void) { return param_ref<ParamInt>(cfg_instance().p_cat_baud); }
+static ParamInt *cfg_lan_tx_audio(void) { return param_ref<ParamInt>(cfg_instance().p_lan_tx_audio); }
 static ParamInt *cfg_show_meter_values(void) { return param_ref<ParamInt>(cfg_instance().p_show_meter_values); }
 static ParamInt *cfg_s_meter_offset(void) { return param_ref<ParamInt>(cfg_instance().p_s_meter_offset); }
 static ParamInt *cfg_display_invert(void) { return param_ref<ParamInt>(cfg_instance().p_display_invert); }
@@ -267,6 +268,7 @@ extern "C" const cfg_refs_t cfg = {
     .ant_id = &cfg_ant_id,
     .atu_enabled = &cfg_atu_enabled,
     .cat_baud = &cfg_cat_baud,
+    .lan_tx_audio = &cfg_lan_tx_audio,
 
     .qth = &cfg_qth,
     .callsign = &cfg_callsign,

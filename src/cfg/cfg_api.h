@@ -454,6 +454,7 @@ typedef struct {
     ParamInt *(*ant_id)(void); /* p_ant_id */
     ParamInt *(*atu_enabled)(void); /* p_atu_enabled */
     ParamInt *(*cat_baud)(void); /* p_cat_baud */
+    ParamInt *(*lan_tx_audio)(void); /* p_lan_tx_audio: 0 computer, 1 radio mic */
 
     ParamText *(*qth)(void); /* p_qth */
     ParamText *(*callsign)(void); /* p_callsign */
