@@ -7,7 +7,8 @@
  *
  *  Every spot is appended to /mnt/wspr_spots.txt in wsprd's wspr_spots.txt
  *  layout (once its slot ends), whether or not the radio is online, so a
- *  session can be looked at or uploaded later. Uploading needs a call and a
+ *  session can be looked at or uploaded later. An FST4W spot has one more
+ *  column, "FST4W", and "--" for the power when its message has none. Uploading needs a call and a
  *  4 or 6 character grid (Settings).
  *
  *  With WSPRnet on (page 3, saved), the spots of each receive slot are
@@ -53,11 +54,12 @@ void wspr_net_slot_end(const wspr_net_station_t *me, bool transmitted);
  * newer request (or wspr_net_forget()) makes older answers be dropped. */
 void wspr_net_fetch_heard(const char *call, uint32_t dial_hz);
 
-/* The start of the slot whose decode just finished, UTC: "261106", "1402".
- * The time a spot is listed, saved and uploaded with. */
-void wspr_net_slot_time(char date[16], char hhmm[16]);
+/* A slot's start (wspr_spot_t.slot), UTC: "261106", "1402". The time a
+ * spot is listed, saved and uploaded with. */
+void wspr_net_slot_time(int64_t slot, char date[16], char hhmm[16]);
 
-/* A new band or Clear: drop answers still on their way. */
+/* A new band or Clear: drop a request not sent yet and the answers still
+ * on their way. */
 void wspr_net_forget(void);
 
 /* WSPRnet switch (cfg, saved). */

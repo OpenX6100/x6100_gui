@@ -25,7 +25,7 @@ typedef struct {
     char    call[16];     /* "<K1ABC/P>" (type 3) fits */
     char    grid[9];
     int     snr;          /* the last spot here */
-    int     power_dbm;
+    int     power_dbm;    /* -1: not known (FST4W type 3 has none) */
     int64_t heard_ms;     /* monotonic, its last spot here; 0: only heard you */
     int     you_snr;      /* how they heard you */
     int64_t you_ms;       /* when, 0: never */
@@ -59,6 +59,7 @@ static station_t *station(const char *call) {
             if (last_ms(&st[i]) < last_ms(s)) s = &st[i];
     }
     memset(s, 0, sizeof(*s));
+    s->power_dbm = -1;
     snprintf(s->call, sizeof(s->call), "%s", call);
     return s;
 }
@@ -72,7 +73,7 @@ void wspr_map_spot_cb(void *data) {
     station_t *s = station(spot->callsign);
     if (spot->locator[0]) snprintf(s->grid, sizeof(s->grid), "%s", spot->locator);
     s->snr       = (int)lroundf(spot->snr_db);
-    s->power_dbm = spot->power_dbm;
+    if (spot->power_dbm >= 0) s->power_dbm = spot->power_dbm;   /* FST4W type 3: none */
     s->heard_ms  = now_ms();
 }
 
@@ -137,7 +138,7 @@ static void build(int64_t now) {
             d->color = MAP_SCENE_BLUE;
             snprintf(d->tag, sizeof(d->tag), "%+d", s->you_snr);
         }
-        int len = here ? snprintf(d->extra, sizeof(d->extra), "%d dBm", s->power_dbm) : 0;
+        int len = here && s->power_dbm >= 0 ? snprintf(d->extra, sizeof(d->extra), "%d dBm", s->power_dbm) : 0;
         if (you) {
             snprintf(d->extra + len, sizeof(d->extra) - len, "%shears you %+d", len ? "  " : "", s->you_snr);
             d->path   = MAP_SCENE_BLUE;
