@@ -503,8 +503,10 @@ std::string_view handle_rd_freq_x03(const CivPacketView &request, CivTxPacker &r
 // ============================================================================
 
 std::string_view handle_rd_mode_x04(const CivPacketView &request, CivTxPacker &resp) {
+    // Mode, then the filter number (1-3): 01, the default filter, as 26 00
+    // answers. The mode twice gave filter 00 in LSB and 05/07 in NFM/CW-R.
     uint8_t v = x_mode_2_ci_mode((x6100_mode_t)cfg.cur.mode()->get());
-    return resp.set_command(request.get_command()).append_byte(v).append_byte(v).get_packet();
+    return resp.set_command(request.get_command()).append_byte(v).append_byte(0x01).get_packet();
 }
 
 // ============================================================================
