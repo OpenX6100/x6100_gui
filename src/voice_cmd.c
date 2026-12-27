@@ -1401,7 +1401,7 @@ static void run(const cmd_t *c, const char *phrase)
                                "twenty, power and a value",
                 [HELP_QUESTIONS] = "status, what frequency, what mode, what band, what power, "
                                    "what volume, what filter, what a g c, what step, what "
-                                   "squelch, what locator, what address, what time, s meter, "
+                                   "squelch, what grid, what address, what time, s meter, "
                                    "battery, repeat",
             };
 
