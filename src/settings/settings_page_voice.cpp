@@ -77,11 +77,12 @@ static void make_voice_lang(SettingsPage &page) {
 /*
  * Everything about OpenVoiceCommand is on this page: its two settings, a
  * Press & Speak button, and how to use it with every command, in a font
- * twice the size of the rest of the text it came from (sony_22): it is
- * meant for operators who see little or nothing. Each line of the text
- * takes the focus in turn (MFK), and with Voice mode on it is read out.
+ * larger than the rest of the text it came from (sony_22): it is meant
+ * for operators who see little. Each line of the text takes the focus in
+ * turn (MFK), and with Voice mode on it is read out; a press of the MFK
+ * reads it again.
  */
-#define HELP_FONT    sony_44
+#define HELP_FONT    sony_36
 #define HELP_HEADING 0x00FF80
 
 static lv_obj_t   *status_label;
@@ -95,10 +96,44 @@ static void ovc_label(SettingsPage &page, const char *text) {
     lv_obj_set_style_text_letter_space(obj, -1, 0);
 }
 
+/* A line is read a moment after it takes the focus, if it still has it.
+ * Leaving the page deletes its objects one by one, and each deleted
+ * focused object hands the focus on: read at once, the lines it lands
+ * on would be read out while the page goes. */
+static lv_obj_t   *say_obj;
+static lv_timer_t *say_timer;
+
+static void say_focused_cb(lv_timer_t *t) {
+    (void)t;
+    say_timer = nullptr;                /* a one-shot: LVGL deletes it */
+    if (say_obj && lv_obj_is_valid(say_obj) && lv_obj_has_state(say_obj, LV_STATE_FOCUSED)) {
+        if (lv_obj_check_type(say_obj, &lv_label_class)) {
+            voice_say_text_fmt("%s", lv_label_get_text(say_obj));
+        } else {
+            voice_say_text_fmt("Press and speak");
+        }
+    }
+    say_obj = nullptr;
+}
+
+static void say_later(lv_obj_t *obj) {
+    say_obj = obj;
+    if (say_timer) {
+        lv_timer_reset(say_timer);
+    } else {
+        say_timer = lv_timer_create(say_focused_cb, 150, nullptr);
+        lv_timer_set_repeat_count(say_timer, 1);
+    }
+}
+
 static void say_line_cb(lv_event_t *e) {
     lv_obj_t *obj = lv_event_get_target(e);
 
-    voice_say_text_fmt("%s", lv_label_get_text(obj));
+    if (lv_event_get_code(e) == LV_EVENT_CLICKED) {
+        voice_say_text_fmt("%s", lv_label_get_text(obj));   /* a press: at once */
+    } else {
+        say_later(obj);
+    }
 }
 
 static void speak_cb(lv_event_t *e) {
@@ -107,8 +142,7 @@ static void speak_cb(lv_event_t *e) {
 }
 
 static void say_speak_cb(lv_event_t *e) {
-    (void)e;
-    voice_say_text_fmt("Press and speak");
+    say_later(lv_event_get_target(e));
 }
 
 static void status_cb(lv_timer_t *t) {
@@ -139,13 +173,22 @@ static lv_obj_t *help_line(SettingsPage &page, lv_obj_t *box, const std::string 
     lv_obj_set_width(obj, lv_pct(100));
     lv_label_set_long_mode(obj, LV_LABEL_LONG_WRAP);
     lv_obj_set_style_text_font(obj, &HELP_FONT, 0);
-    lv_obj_set_style_pad_ver(obj, 2, 0);
+    lv_obj_set_style_text_line_space(obj, 4, 0);
+    lv_obj_set_style_pad_ver(obj, 6, 0);
     if (heading) {
         lv_obj_set_style_text_color(obj, lv_color_hex(HELP_HEADING), 0);
-        lv_obj_set_style_pad_top(obj, 12, 0);
+        lv_obj_set_style_pad_top(obj, 22, 0);
+    } else {
+        lv_obj_set_style_pad_left(obj, 16, 0);
     }
     dialog_item(page.dialog, obj);
+    /* Not scrollable (a label is by default): the MFK's press on a
+     * scrollable object switches the page to editing, and its turns then
+     * go to the line instead of moving to the next one, until the page is
+     * left. A press is a click instead: the line is read again. */
+    lv_obj_clear_flag(obj, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_add_event_cb(obj, say_line_cb, LV_EVENT_FOCUSED, nullptr);
+    lv_obj_add_event_cb(obj, say_line_cb, LV_EVENT_CLICKED, nullptr);
     return obj;
 }
 

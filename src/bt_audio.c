@@ -163,6 +163,7 @@ static struct {
     bool             mic_done;
     char             mic_src[96];
     bool             mic_switched;  /* it was the commands that put the card in HFP */
+    bool             mic_waiting;   /* bt_audio_mic_begin() still waits for mic_done */
     bool             a2dp_req;      /* and back to A2DP when they are done, */
     time_t           a2dp_at;       /* not before this, nor while anything plays */
 
@@ -1069,6 +1070,19 @@ static void ptt_watch(void)
 /* The return to A2DP is due: asked for, its time has come and nothing
  * plays on the headphones (the answer to the command, a beep), which the
  * switch would cut off. With S.lock held. */
+/* The command's microphone is not used after all (bt_audio_mic_begin()
+ * gave up, or got none): if the switch to HFP was the commands', back to
+ * A2DP as after a command, or the headset would stay in HFP. S.lock held. */
+static void mic_given_up_locked(void)
+{
+    if (S.mic_switched && !S.ptt_want && !S.ptt_on) {
+        S.mic_switched = false;
+        S.a2dp_req = true;
+        S.a2dp_at = now_s() + A2DP_AFTER_S;
+        pthread_cond_signal(&S.cond);
+    }
+}
+
 static bool a2dp_due(void)
 {
     return S.a2dp_req && now_s() >= S.a2dp_at && S.pause_refs == 0;
@@ -1159,6 +1173,9 @@ static void *worker(void *arg)
             snprintf(S.mic_src, sizeof(S.mic_src), "%s", ok ? src : "");
             S.mic_switched = S.mic_switched || switched;
             S.mic_done = true;
+            if (!S.mic_waiting) {
+                mic_given_up_locked();  /* the command stopped waiting meanwhile */
+            }
             pthread_cond_broadcast(&S.mic_cond);
             pthread_mutex_unlock(&S.lock);
             speaker_follow();
@@ -1961,6 +1978,7 @@ bool bt_audio_mic_begin(char *src, size_t src_sz)
     }
     pthread_cond_signal(&S.cond);
 
+    S.mic_waiting = true;
     clock_gettime(CLOCK_REALTIME, &ts);
     ts.tv_sec += MIC_WAIT_S;
     while (!S.mic_done) {
@@ -1968,9 +1986,15 @@ bool bt_audio_mic_begin(char *src, size_t src_sz)
             break;
         }
     }
+    S.mic_waiting = false;
     ok = S.mic_done && S.mic_src[0] != '\0';
     if (ok) {
         snprintf(src, src_sz, "%s", S.mic_src);
+    } else {
+        S.mic_req = false;              /* not taken yet: never */
+        if (S.mic_done) {
+            mic_given_up_locked();      /* in HFP but no microphone came */
+        }
     }
     pthread_mutex_unlock(&S.lock);
 

@@ -19,6 +19,10 @@
  *                  command is only its token, carried out on the radio
  */
 
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE             /* pthread_timedjoin_np() (CMake sets it too) */
+#endif
+
 #include "voice_cmd.h"
 
 #include <errno.h>
@@ -34,6 +38,7 @@
 #include <string.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
+#include <poll.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -49,6 +54,7 @@
 #include "buttons.h"
 #include "dialog.h"
 #include "dialog_bt.h"
+#include "display.h"
 #include "dialog_ft8.h"
 #include "bt_audio.h"
 #include "bt_ctl.h"
@@ -163,7 +169,7 @@ typedef enum {
     K_BAND,             /* a: a frequency in the band, Hz */
     K_MODE,             /* a: x6100_mode_t */
     K_CTRL,             /* a: cfg_ctrl_t, b: knob steps, as a turn of the knob */
-    K_CTRL_TO,          /* a: cfg_ctrl_t, b: the value p should get, by the knob */
+    K_CTRL_TO,          /* a: cfg_ctrl_t, b: the value p (or cp) should get, by the knob */
     K_SET,              /* p = a */
     K_CSET,             /* cp = a */
     K_ACTION,           /* a: press_action_t, as a key with that action */
@@ -173,6 +179,8 @@ typedef enum {
     K_BACK,             /* one step back: as a press of the VOL knob (ESC) */
     K_VOICE_HELP,       /* Settings > Voice: OpenVoiceCommand's help and commands */
     K_VFO,              /* a: x6100_vfo_t */
+    K_VFO_COPY,         /* the current VFO to the other, as a long press of A/B */
+    K_BRIGHT,           /* a: +1 brighter, -1 dimmer */
     K_RECORD,           /* a: on */
     K_WIFI,             /* a: 1 on, 0 off, 2 scan */
     K_BT_POWER,         /* a: on */
@@ -185,6 +193,14 @@ typedef enum {
     K_WHAT_VOLUME,
     K_WHAT_TIME,
     K_S_METER,
+    K_WHAT_FILTER,
+    K_WHAT_AGC,
+    K_WHAT_STEP,
+    K_WHAT_SQL,
+    K_WHAT_LOCATOR,
+    K_WHAT_ADDRESS,
+    K_STATUS,           /* band, frequency, mode, power and volume at once */
+    K_REPEAT,           /* the last thing the radio said, again */
     K_FREQ_STEP,        /* a: +1 up, -1 down, by FREQ_STEP_HZ */
     K_MEMORY,           /* a: memory 1..MEM_HKEY_MAX_ID */
     K_CHANNEL,          /* a: +1 next, -1 previous channel of the CHANNELS list */
@@ -317,12 +333,28 @@ static const cmd_t cmds[] = {
     {"rfg_down",                 K_CTRL, CTRL_RFG, -10},
     {"filter_wide",              K_CTRL, CTRL_FILTER_BW, 25},     /* 500 Hz */
     {"filter_narrow",            K_CTRL, CTRL_FILTER_BW, -25},
+    {"filter_wider",             K_CTRL, CTRL_FILTER_BW, 5},      /* 100 Hz */
+    {"filter_narrower",          K_CTRL, CTRL_FILTER_BW, -5},
+    {"filter_250",               K_CTRL_TO, CTRL_FILTER_BW, 250,  NULL, &cfg.filter.bw},
+    {"filter_500",               K_CTRL_TO, CTRL_FILTER_BW, 500,  NULL, &cfg.filter.bw},
+    {"filter_1800",              K_CTRL_TO, CTRL_FILTER_BW, 1800, NULL, &cfg.filter.bw},
+    {"filter_2400",              K_CTRL_TO, CTRL_FILTER_BW, 2400, NULL, &cfg.filter.bw},
+    {"filter_2700",              K_CTRL_TO, CTRL_FILTER_BW, 2700, NULL, &cfg.filter.bw},
+    {"shift_up",                 K_CTRL, CTRL_IF_SHIFT, 1},       /* 100 Hz */
+    {"shift_down",               K_CTRL, CTRL_IF_SHIFT, -1},
+    {"shift_center",             K_CTRL_TO, CTRL_IF_SHIFT, 0, &cfg.band.if_shift},
     {"nr_on",                    K_SET, 1, 0, &cfg.dsp.nr},
     {"nr_off",                   K_SET, 0, 0, &cfg.dsp.nr},
     {"nb_on",                    K_SET, 1, 0, &cfg.dsp.nb},
     {"nb_off",                   K_SET, 0, 0, &cfg.dsp.nb},
     {"notch_on",                 K_SET, 1, 0, &cfg.dsp.dnf},
     {"notch_off",                K_SET, 0, 0, &cfg.dsp.dnf},
+    {"notch_auto_on",            K_SET, 1, 0, &cfg.dsp.dnf_auto},
+    {"notch_auto_off",           K_SET, 0, 0, &cfg.dsp.dnf_auto},
+    {"nr_up",                    K_CTRL, CTRL_NR_LEVEL, 2},       /* 10 */
+    {"nr_down",                  K_CTRL, CTRL_NR_LEVEL, -2},
+    {"nb_up",                    K_CTRL, CTRL_NB_LEVEL, 2},
+    {"nb_down",                  K_CTRL, CTRL_NB_LEVEL, -2},
     {"agc_off",                  K_CSET, x6100_agc_off, 0, NULL, &cfg.cur.agc},
     {"agc_slow",                 K_CSET, x6100_agc_slow, 0, NULL, &cfg.cur.agc},
     {"agc_fast",                 K_CSET, x6100_agc_fast, 0, NULL, &cfg.cur.agc},
@@ -341,23 +373,41 @@ static const cmd_t cmds[] = {
     {"atu_off",                  K_SET, 0, 0, &cfg.atu_enabled},
     {"vox_off",                  K_SET, 0, 0, &cfg.vox.on},
 
+    /* CW key and decoder */
+    {"key_speed_up",             K_CTRL, CTRL_KEY_SPEED, 2},      /* wpm */
+    {"key_speed_down",           K_CTRL, CTRL_KEY_SPEED, -2},
+    {"key_speed_15",             K_CTRL_TO, CTRL_KEY_SPEED, 15, &cfg.cw.key_speed},
+    {"key_speed_20",             K_CTRL_TO, CTRL_KEY_SPEED, 20, &cfg.cw.key_speed},
+    {"key_speed_25",             K_CTRL_TO, CTRL_KEY_SPEED, 25, &cfg.cw.key_speed},
+    {"key_speed_30",             K_CTRL_TO, CTRL_KEY_SPEED, 30, &cfg.cw.key_speed},
+    {"key_speed_35",             K_CTRL_TO, CTRL_KEY_SPEED, 35, &cfg.cw.key_speed},
+    {"cw_decoder_on",            K_SET, 1, 0, &cfg.cw.decoder},
+    {"cw_decoder_off",           K_SET, 0, 0, &cfg.cw.decoder},
+
     /* VFO */
     {"split_on",                 K_SET, 1, 0, &cfg.band.split},
     {"split_off",                K_SET, 0, 0, &cfg.band.split},
     {"vfo_a",                    K_VFO, X6100_VFO_A},
     {"vfo_b",                    K_VFO, X6100_VFO_B},
+    {"vfo_copy",                 K_VFO_COPY},
     {"step_up",                  K_ACTION, ACTION_STEP_UP},
     {"step_down",                K_ACTION, ACTION_STEP_DOWN},
     {"zoom_in",                  K_CTRL, CTRL_SPECTRUM_FACTOR, 1},
     {"zoom_out",                 K_CTRL, CTRL_SPECTRUM_FACTOR, -1},
     {"rit_off",                  K_SET, 0, 0, &cfg.rit},
     {"xit_off",                  K_SET, 0, 0, &cfg.xit},
+    {"rit_up",                   K_CTRL, CTRL_RIT, 5},            /* 50 Hz */
+    {"rit_down",                 K_CTRL, CTRL_RIT, -5},
+    {"xit_up",                   K_CTRL, CTRL_XIT, 5},
+    {"xit_down",                 K_CTRL, CTRL_XIT, -5},
 
     /* display */
     {"text_large",               K_SET, 0, 0, &cfg.ui.digi_compact},
     {"text_compact",             K_SET, 1, 0, &cfg.ui.digi_compact},
     {"alc_on",                   K_SET, 1, 0, &cfg.ui.mag_alc},
     {"alc_off",                  K_SET, 0, 0, &cfg.ui.mag_alc},
+    {"bright_up",                K_BRIGHT, 1},
+    {"bright_down",              K_BRIGHT, -1},
 
     /* WiFi and Bluetooth (one chip: WiFi off takes Bluetooth with it) */
     {"wifi_on",                  K_WIFI, 1},
@@ -384,6 +434,14 @@ static const cmd_t cmds[] = {
     {"what_volume",              K_WHAT_VOLUME},
     {"what_time",                K_WHAT_TIME},
     {"s_meter",                  K_S_METER},
+    {"what_filter",              K_WHAT_FILTER},
+    {"what_agc",                 K_WHAT_AGC},
+    {"what_step",                K_WHAT_STEP},
+    {"what_squelch",             K_WHAT_SQL},
+    {"what_locator",             K_WHAT_LOCATOR},
+    {"what_address",             K_WHAT_ADDRESS},
+    {"status",                   K_STATUS},
+    {"repeat",                   K_REPEAT},
     {"freq_up",                  K_FREQ_STEP, 1},
     {"freq_down",                K_FREQ_STEP, -1},
     {"mem_1",                    K_MEMORY, 1},
@@ -413,10 +471,53 @@ static const cmd_t cmds[] = {
 
 /* ---- carrying a command out ----------------------------------------------- */
 
+static char last_said[160];      /* for "repeat" on the screen */
+
 static void say(const char *text)
 {
+    snprintf(last_said, sizeof(last_said), "%s", text);
     msg_update_text_fmt("#00FF80 OVC: %s", text);
     voice_say_text_fmt("%s", text);
+}
+
+/* What one step of K_CTRL is worth in a control's own unit (controls.cpp,
+ * update_param()): K_CTRL_TO's value is in that unit, the knob counts
+ * steps. */
+static int32_t ctrl_unit(cfg_ctrl_t ctrl)
+{
+    switch (ctrl) {
+        case CTRL_FILTER_BW:    return 20;      /* Hz */
+        case CTRL_IF_SHIFT:     return 100;     /* Hz */
+        case CTRL_RIT:
+        case CTRL_XIT:          return 10;      /* Hz */
+        default:                return 1;
+    }
+}
+
+/* "1 9 2 . 1 6 8": the spoken form of a locator or an address */
+static void spaced(const char *in, char *out, size_t size)
+{
+    size_t k = 0;
+
+    for (; *in && k + 6 < size; in++) {
+        if (*in == '.') {
+            k += snprintf(out + k, size - k, "%sdot", k ? " " : "");
+        } else {
+            k += snprintf(out + k, size - k, "%s%c", k ? " " : "", *in);
+        }
+    }
+    out[k < size ? k : size - 1] = '\0';
+}
+
+static const char *agc_name(int agc)
+{
+    switch (agc) {
+        case x6100_agc_off:     return "a g c off";
+        case x6100_agc_slow:    return "a g c slow";
+        case x6100_agc_fast:    return "a g c fast";
+        case x6100_agc_auto:    return "a g c auto";
+        default:                return "a g c";
+    }
 }
 
 static const char *digi_window(void);
@@ -547,6 +648,23 @@ static const char *digi_window(void)
     return NULL;
 }
 
+/* RIT, XIT and split: not to be set in a digital-mode window. It sends on
+ * the frequency it shows, XIT or split would move the transmission off it
+ * (their marks are hidden there), and they stay after it is closed.
+ * Switching them off is always fine. Says why when it is refused. */
+static bool digi_offset_ok(void)
+{
+    const char *w = digi_window();
+    char        buf[96];
+
+    if (w == NULL) {
+        return true;
+    }
+    snprintf(buf, sizeof(buf), "not while the %s window is open", w);
+    say(buf);
+    return false;
+}
+
 /* In a digital-mode window: above its power the setting stays as it is
  * (the window would cap it anyway) and the radio says why. */
 static bool digi_power_ok(float watts)
@@ -641,6 +759,27 @@ static void say_band_freq(void)
     say(buf);
 }
 
+static lv_timer_t *announce_timer;
+
+static void announce_cb(lv_timer_t *t)
+{
+    (void)t;
+    announce_timer = NULL;              /* a one-shot: LVGL deletes it */
+    say_band_freq();
+}
+
+/* The band and frequency once a digital window has taken the band key's
+ * event (as the band walk, WALK_STEP_MS later). */
+static void announce_later(void)
+{
+    if (announce_timer) {
+        lv_timer_reset(announce_timer);
+        return;
+    }
+    announce_timer = lv_timer_create(announce_cb, WALK_STEP_MS, NULL);
+    lv_timer_set_repeat_count(announce_timer, 1);
+}
+
 static void walk_stop(void)
 {
     if (walk_timer) {
@@ -709,6 +848,39 @@ static void walk_start(int32_t target)
 static bool     forget_armed;           /* "bluetooth forget" said once */
 static uint32_t forget_when;
 
+/* What the radio would transmit with: WSPR has a power of its own. */
+static float tx_power_w(void)
+{
+#ifdef HAVE_WSPR
+    if (wspr_open()) {
+        return (float)wspr_app_get_tx_pwr_mw() / 1000.0f;
+    }
+#endif
+    return param_f_get(cfg.pwr());
+}
+
+/* Every window closed, as "close" said until none is left: the CHANNELS
+ * overlay, RTTY, the dialog. False when CHANNELS stays open (a channel
+ * being edited). */
+static bool close_windows(void)
+{
+#ifdef HAVE_CHANNELS
+    if (dialog_channels_is_open()) {
+        dialog_channels_toggle(NULL, false);
+        if (dialog_channels_is_open()) {
+            return false;
+        }
+    }
+#endif
+    if (rtty_get_state() != RTTY_OFF) {
+        main_screen_start_app(ACTION_NONE);
+        buttons_load_page_group(buttons_group_gen);
+    } else {
+        dialog_destruct();
+    }
+    return true;
+}
+
 /* `phrase`: what was said, as ovcd heard it (the answer repeats it) */
 static void run(const cmd_t *c, const char *phrase)
 {
@@ -727,7 +899,9 @@ static void run(const cmd_t *c, const char *phrase)
             }
             dialog_send(c->a ? EVENT_BAND_UP : EVENT_BAND_DOWN, NULL);
             if (digi_window() != NULL) {
-                say_band_freq();
+                /* dialog_send() only queues the event: the frequency is
+                 * still the old one now */
+                announce_later();
             } else {
                 say(phrase);
             }
@@ -759,6 +933,10 @@ static void run(const cmd_t *c, const char *phrase)
             break;
 
         case K_CTRL:
+        case K_CTRL_TO:
+            if ((c->a == CTRL_RIT || c->a == CTRL_XIT) && !digi_offset_ok()) {
+                break;
+            }
             if (c->a == CTRL_FILTER_BW && digi_window() != NULL) {
                 /* its waterfall and decoding use the filter it opened with */
                 snprintf(buf, sizeof(buf), "the filter is set by the %s window", digi_window());
@@ -769,12 +947,26 @@ static void run(const cmd_t *c, const char *phrase)
                 !digi_power_ok(param_f_get(cfg.pwr()) + c->b / 10.0f)) {
                 break;
             }
-            voice_ctrl_apply((cfg_ctrl_t)c->a, c->b, buf, sizeof(buf));
-            say(buf);
-            break;
+            if (c->kind == K_CTRL_TO && c->cp) {
+                /* the filter: the width said, not the nearest one the
+                 * knob's 20 Hz steps reach (250 gave 240 or 260) */
+                cparam_i_set((*c->cp)(), c->b);
+                voice_ctrl_apply((cfg_ctrl_t)c->a, 0, buf, sizeof(buf));
+            } else if (c->kind == K_CTRL_TO) {
+                int32_t unit = ctrl_unit((cfg_ctrl_t)c->a);
+                int32_t now = param_i_get((*c->p)());
+                int32_t d = c->b - now;
 
-        case K_CTRL_TO:
-            voice_ctrl_apply((cfg_ctrl_t)c->a, c->b - param_i_get((*c->p)()), buf, sizeof(buf));
+                /* to the nearest step: the knob's value is a whole number of them */
+                voice_ctrl_apply((cfg_ctrl_t)c->a, (d + (d < 0 ? -unit : unit) / 2) / unit,
+                                 buf, sizeof(buf));
+            } else {
+                voice_ctrl_apply((cfg_ctrl_t)c->a, c->b, buf, sizeof(buf));
+            }
+            if (buf[0] == '\0' && c->a == CTRL_IF_SHIFT) {
+                say("I F shift is not supported by this radio's base firmware");
+                break;
+            }
             say(buf);
             break;
 
@@ -782,11 +974,15 @@ static void run(const cmd_t *c, const char *phrase)
 #ifdef HAVE_JS8
             /* JS8 keeps NR, NB and the notch off while it is open */
             if (c->a && dialog_type_is_run(dialog_js8) &&
-                (c->p == &cfg.dsp.nr || c->p == &cfg.dsp.nb || c->p == &cfg.dsp.dnf)) {
+                (c->p == &cfg.dsp.nr || c->p == &cfg.dsp.nb || c->p == &cfg.dsp.dnf ||
+                 c->p == &cfg.dsp.dnf_auto)) {
                 say("J S 8 keeps it off while its window is open");
                 break;
             }
 #endif
+            if (c->a && c->p == &cfg.band.split && !digi_offset_ok()) {
+                break;
+            }
             param_i_set((*c->p)(), c->a);
             say(phrase);
             break;
@@ -797,6 +993,16 @@ static void run(const cmd_t *c, const char *phrase)
             break;
 
         case K_ACTION:
+            if (c->a == ACTION_APP_QTH || c->a == ACTION_APP_CALLSIGN) {
+                /* Their keys are on the main screen only. A text box over
+                 * an app would leave the app running with nothing to
+                 * close it (current_dialog is NULL after the box): an app
+                 * calling CQ would go on transmitting. */
+                if (!close_windows()) {
+                    say("finish editing the channel first");
+                    break;
+                }
+            }
             main_screen_action((press_action_t)c->a);
             break;
 
@@ -882,6 +1088,32 @@ static void run(const cmd_t *c, const char *phrase)
                 say(phrase);
             }
             break;
+
+        case K_VFO_COPY: {
+            x6100_vfo_t cur = (x6100_vfo_t)param_i_get(cfg.band.current_vfo());
+
+            if (lm_get_ab()) {
+                say("V F O is locked");
+                break;
+            }
+            /* as a long press of the A/B key (main_screen.c) */
+            cfg_band_vfo_copy();
+            say(cur == X6100_VFO_A ? "V F O copied from A to B" : "V F O copied from B to A");
+            break;
+        }
+
+        case K_BRIGHT: {
+            /* Settings > Display's brightness (0..9; its idle level may be
+             * -1, the screen off, but this one never is) */
+            int32_t v = param_i_get(cfg.display.brightness_normal()) + c->a;
+
+            v = v < 0 ? 0 : (v > 9 ? 9 : v);
+            param_i_set(cfg.display.brightness_normal(), v);
+            display_set_brightness((int16_t)v);
+            snprintf(buf, sizeof(buf), "brightness %d", (int)v);
+            say(buf);
+            break;
+        }
 
         case K_RECORD:
             if (recorder_is_on() != (c->a != 0)) {
@@ -1010,6 +1242,114 @@ static void run(const cmd_t *c, const char *phrase)
             break;
         }
 
+        case K_WHAT_FILTER:
+            snprintf(buf, sizeof(buf), "filter %d hertz", (int)cparam_i_get(cfg.filter.bw()));
+            say(buf);
+            break;
+
+        case K_WHAT_AGC:
+            say(agc_name(cparam_i_get(cfg.cur.agc())));
+            break;
+
+        case K_WHAT_STEP:
+            snprintf(buf, sizeof(buf), "step %d hertz", (int)param_i_get(cfg.mode.freq_step()));
+            say(buf);
+            break;
+
+        case K_WHAT_SQL: {
+            int32_t q = param_i_get(cfg.squelch());
+
+            if (q == 0) {
+                say("squelch off");
+            } else {
+                snprintf(buf, sizeof(buf), "squelch %d", (int)q);
+                say(buf);
+            }
+            break;
+        }
+
+        case K_WHAT_LOCATOR: {
+            char grid[16];
+            char words[48];
+
+            param_t_get_into(cfg.qth(), grid, sizeof(grid));
+            if (grid[0] == '\0') {
+                say("no locator set");
+                break;
+            }
+            spaced(grid, words, sizeof(words));
+            snprintf(last_said, sizeof(last_said), "locator %s", grid);
+            msg_update_text_fmt("#00FF80 OVC: locator %s", grid);
+            voice_say_text_fmt("locator|%s", words);
+            break;
+        }
+
+        case K_WHAT_ADDRESS: {
+            char  ip[16] = "";
+            char  gw[16] = "";
+            char *ip_p = ip;
+            char *gw_p = gw;
+
+            if (wifi_get_status() != WIFI_CONNECTED || !wifi_get_ipaddr(&ip_p, &gw_p) ||
+                ip[0] == '\0') {
+                say("wifi is not connected");
+                break;
+            }
+            snprintf(last_said, sizeof(last_said), "address %s", ip);
+            msg_update_text_fmt("#00FF80 OVC: address %s", ip);
+            /* "192 dot 168 dot 1 dot 20": the numbers whole, the dots said */
+            {
+                char   words[64];
+                size_t k = 0;
+
+                for (const char *q = ip; *q && k + 6 < sizeof(words); q++) {
+                    if (*q == '.') {
+                        k += snprintf(words + k, sizeof(words) - k, " dot ");
+                    } else {
+                        words[k++] = *q;
+                        words[k] = '\0';
+                    }
+                }
+                voice_say_text_fmt("address|%s", words);
+            }
+            break;
+        }
+
+        case K_STATUS: {
+            int32_t     f = cparam_i_get(cfg.cur.fg_freq());
+            const char *b = adif_band_name((uint64_t)f);
+            const char *m = mode_name((x6100_mode_t)cparam_i_get(cfg.cur.mode()));
+            float       w = tx_power_w();
+            int         v = (int)param_i_get(cfg.volume());
+            int         mhz = f / 1000000;
+            int         khz = (f / 1000) % 1000;
+            int         hz100 = (f / 100) % 10;
+            char        band[16] = "";
+
+            if (b[0] != '\0') {
+                snprintf(band, sizeof(band), "%d meters", atoi(b));
+            }
+            snprintf(last_said, sizeof(last_said), "%s%s%.1f kHz, %s, %.1f W, volume %d",
+                     band, band[0] ? ", " : "", f / 1000.0, m, w, v);
+            msg_update_text_fmt("#00FF80 OVC: %s", last_said);
+            /* the frequency as voice_say_freq() puts it: megahertz, then kilohertz */
+            if (hz100) {
+                voice_say_text_fmt("%s|%d.|%d.%d|%s|power %.1f watts|volume %d", band, mhz, khz,
+                                   hz100, m, w, v);
+            } else {
+                voice_say_text_fmt("%s|%d.|%d|%s|power %.1f watts|volume %d", band, mhz, khz, m,
+                                   w, v);
+            }
+            break;
+        }
+
+        case K_REPEAT:
+            /* the screen gets OpenVoiceCommand's last answer; the voice
+             * repeats whatever the radio said last (a knob too) */
+            msg_update_text_fmt("#00FF80 OVC: %s", last_said[0] ? last_said : "nothing yet");
+            voice_say_again();
+            break;
+
         case K_FREQ_STEP: {
             int32_t f = cparam_i_get(cfg.cur.fg_freq()) + c->a * FREQ_STEP_HZ;
 
@@ -1097,11 +1437,15 @@ static void run(const cmd_t *c, const char *phrase)
                                  "f t eight, f t four, r t t y, nav tex, d s c, channels, "
                                  "next channel, previous channel, save channel, voice commands, "
                                  "back, close",
-                [HELP_AUDIO] = "volume up, volume down, volume and a number, mute, squelch up, "
-                               "squelch down, filter wide, filter narrow, noise reduction on, "
-                               "a g c fast, pre amp on, power and a value",
-                [HELP_QUESTIONS] = "what frequency, what mode, what band, what power, what volume, "
-                                   "what time, s meter, battery",
+                [HELP_AUDIO] = "volume up, volume down, louder, quieter, volume and a number, "
+                               "mute, squelch up, squelch down, filter wide, filter narrow, "
+                               "filter twenty four hundred, shift up, shift center, noise "
+                               "reduction on, notch auto on, a g c fast, pre amp on, key speed "
+                               "twenty, power and a value",
+                [HELP_QUESTIONS] = "status, what frequency, what mode, what band, what power, "
+                                   "what volume, what filter, what a g c, what step, what "
+                                   "squelch, what grid, what address, what time, s meter, "
+                                   "battery, repeat",
             };
 
             msg_update_text_fmt("#00FF80 OVC: %s", help[c->a]);
@@ -1290,6 +1634,7 @@ static void audio_cb(size_t n, float *x)
 static bool         mic_bt;             /* this listening uses the headset */
 static char         bt_src[96];
 static atomic_bool  bt_run;
+static atomic_bool  bt_alive;      /* a capture thread exists (mic_close() may leave one) */
 static pthread_t    bt_th;
 
 static void *bt_capture(void *arg)
@@ -1306,6 +1651,7 @@ static void *bt_capture(void *arg)
 
     if (!pa) {
         LV_LOG_ERROR("OVC: headset microphone %s: %s", (const char *)arg, pa_strerror(err));
+        atomic_store(&bt_alive, false);
         return NULL;
     }
     while (atomic_load(&bt_run)) {
@@ -1318,16 +1664,60 @@ static void *bt_capture(void *arg)
         }
     }
     pa_simple_free(pa);
+    atomic_store(&bt_alive, false);
     return NULL;
+}
+
+/* VOX is off while a command is spoken, whichever microphone listens:
+ * the radio's microphone hears the operator too, and nobody can tell
+ * what the base board's VOX does in record mode. Back as set, but only
+ * VOX_BACK_MS after listening has ended and the microphone path is as it
+ * was: the last words of someone still talking are not to key it. */
+#define VOX_BACK_MS 2000
+
+static bool        vox_held;
+static lv_timer_t *vox_timer;
+
+static void vox_back_cb(lv_timer_t *t)
+{
+    (void)t;
+    vox_timer = NULL;                   /* a one-shot: LVGL deletes it */
+    vox_held = false;
+    x6100_control_vox_set(param_i_get(cfg.vox.on()) != 0);
+}
+
+static void vox_hold(bool on)
+{
+    if (on) {
+        if (vox_timer) {                /* the next command, soon after */
+            lv_timer_del(vox_timer);
+            vox_timer = NULL;
+        }
+        if (param_i_get(cfg.vox.on())) {
+            x6100_control_vox_set(false);
+            vox_held = true;
+        }
+    } else if (vox_held && !vox_timer) {
+        vox_timer = lv_timer_create(vox_back_cb, VOX_BACK_MS, NULL);
+        lv_timer_set_repeat_count(vox_timer, 1);
+    }
 }
 
 static void mic_open(void)
 {
     atomic_store(&audio_peak, 0);
+    vox_hold(true);
+    if (mic_bt && atomic_load(&bt_alive)) {
+        /* the last capture is still stuck in a read (mic_close()) */
+        mic_bt = false;
+        bt_audio_mic_end();
+    }
     if (mic_bt) {
         atomic_store(&bt_run, true);
         atomic_store(&audio_on, true);
+        atomic_store(&bt_alive, true);
         if (pthread_create(&bt_th, NULL, bt_capture, bt_src) != 0) {
+            atomic_store(&bt_alive, false);
             atomic_store(&bt_run, false);
             mic_bt = false;
             bt_audio_mic_end();
@@ -1356,9 +1746,23 @@ static void mic_open(void)
 static void mic_close(void)
 {
     atomic_store(&audio_on, false);
+    vox_hold(false);                    /* back later, not now */
     if (mic_bt) {
+        struct timespec ts;
+
         atomic_store(&bt_run, false);
-        pthread_join(bt_th, NULL);      /* a read is 20 ms */
+        /* A read is 20 ms; a headset that went away can leave it hanging,
+         * and this is the UI thread: wait 300 ms at most, then let the
+         * thread end by itself (bt_alive keeps the next listening off it). */
+        clock_gettime(CLOCK_REALTIME, &ts);
+        ts.tv_nsec += 300 * 1000000L;
+        if (ts.tv_nsec >= 1000000000L) {
+            ts.tv_sec++;
+            ts.tv_nsec -= 1000000000L;
+        }
+        if (pthread_timedjoin_np(bt_th, NULL, &ts) != 0) {
+            pthread_detach(bt_th);
+        }
         mic_bt = false;
         bt_audio_mic_end();             /* the headphones play again */
         return;
@@ -1399,6 +1803,7 @@ static void finish(const char *why)
         state = V_READY;
         listen_gen++;                   /* a start beep still playing won't open the mic */
     }
+    voice_hold(false);                  /* the answer may be spoken */
     if (why) {
         msg_update_text_fmt("#FFA040 OVC: %s", why);
         if (radio_get_state() == RADIO_RX) {    /* nothing to the modulator */
@@ -1445,6 +1850,9 @@ static void listen_start(void)
     heard_any = false;
     send_byte('S');
     stop_timer();
+    /* Speech under way ends now: at its end it would switch the
+     * microphone path off under the command (AUDIO_PLAY_OFF). */
+    voice_hold(true);
     state = V_BEEP;
     listen_gen++;
     msg_update_text_fmt("#00FF80 OVC: listening...");
@@ -1701,6 +2109,8 @@ static bool start_helper(void)
 }
 
 /* "ovcd --list TOKENS": no model is loaded, so it answers at once. */
+#define LIST_TIMEOUT_MS 3000
+
 static char *run_list(const vosk_paths_t *v)
 {
     int     out[2];
@@ -1736,12 +2146,35 @@ static char *run_list(const vosk_paths_t *v)
         close(out[0]);
         return NULL;
     }
-    for (;;) {
-        ssize_t r;
+    /* This runs on the UI thread (Settings > Voice): 3 s at most. ovcd
+     * prints its list without loading the model, in well under that. */
+    uint32_t t0 = lv_tick_get();
+    bool     late = false;
 
+    for (;;) {
+        struct pollfd pfd = {.fd = out[0], .events = POLLIN};
+        int32_t       left = LIST_TIMEOUT_MS - (int32_t)lv_tick_elaps(t0);
+        ssize_t       r;
+        int           pr;
+
+        if (left <= 0 || (pr = poll(&pfd, 1, left)) == 0) {
+            late = true;
+            break;
+        }
+        if (pr < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            break;
+        }
         if (len + 4096 + 1 > cap) {
+            char *nb = realloc(buf, cap ? cap * 2 : 16384);
+
+            if (!nb) {
+                break;
+            }
+            buf = nb;
             cap = cap ? cap * 2 : 16384;
-            buf = realloc(buf, cap);
         }
         r = read(out[0], buf + len, cap - len - 1);
         if (r < 0 && errno == EINTR) {
@@ -1753,7 +2186,15 @@ static char *run_list(const vosk_paths_t *v)
         len += (size_t)r;
     }
     close(out[0]);
+    if (late) {
+        LV_LOG_ERROR("OVC: ovcd --list took longer than %d ms", LIST_TIMEOUT_MS);
+        kill(pid, SIGKILL);
+    }
     while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {
+    }
+    if (late) {
+        free(buf);
+        return NULL;
     }
     if (!WIFEXITED(st) || WEXITSTATUS(st) != 0 || len == 0) {
         free(buf);
@@ -1861,5 +2302,5 @@ char *voice_cmd_list(void)
 {
     vosk_paths_t v;
 
-    return find_vosk(&v) ? run_list(&v) : NULL;
+    return find_vosk(&v) ? run_list(&v) : NULL;     /* voice_help.c keeps it */
 }

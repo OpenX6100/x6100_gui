@@ -37,7 +37,7 @@ const char *voice_help_intro(void)
            "OpenVoiceCommand mic: the hand or the built-in microphone. OpenVoiceCommand load: "
            "at the first press of the key, or when the radio starts.\n"
            "Turn the MFK to go through these lines; with Voice mode on each line is read "
-           "out.\n";
+           "out, and a press of the MFK reads it again.\n";
 }
 
 /* ---- the list of commands -------------------------------------------------- */
@@ -55,6 +55,7 @@ enum {
     S_WINDOWS,
     S_AUDIO,
     S_TX,
+    S_CW,
     S_DISPLAY,
     S_RADIO_LINKS,
     S_QUESTIONS,
@@ -63,11 +64,12 @@ enum {
 };
 
 static const char *const section_title[S_COUNT] = {
-    [S_BANDS] = "Bands, frequency and channels",
+    [S_BANDS] = "Bands (also with \"band\" first: band six meters), frequency and channels",
     [S_MODES] = "Modes",
     [S_WINDOWS] = "Windows (say the name, or \"open\" and the name)",
     [S_AUDIO] = "Audio and receiving",
     [S_TX] = "Power, transmitting and VFO",
+    [S_CW] = "CW key and decoder",
     [S_DISPLAY] = "Display",
     [S_RADIO_LINKS] = "WiFi and Bluetooth",
     [S_QUESTIONS] = "Questions and help",
@@ -87,6 +89,8 @@ static const word_section_t words[] = {
     {"screenshot", S_DISPLAY}, {"wifi", S_RADIO_LINKS}, {"bt", S_RADIO_LINKS},
     {"what", S_QUESTIONS}, {"s", S_QUESTIONS},     {"battery", S_QUESTIONS},
     {"help", S_QUESTIONS}, {"cancel", S_QUESTIONS},
+    {"shift", S_AUDIO},    {"key", S_CW},          {"cw", S_CW},        {"bright", S_DISPLAY},
+    {"status", S_QUESTIONS}, {"repeat", S_QUESTIONS},
 };
 
 static int section_of(const char *token)
@@ -215,6 +219,13 @@ static char *build_list(char *raw)
                     continue;
                 }
                 if (plain && strncmp(items[j].phrase, "open ", 5) == 0) {
+                    continue;
+                }
+                /* "band forty meters" next to "forty meters" (ovcd 0.2.1):
+                 * the section title says it once */
+                if (strncmp(items[j].token, "band_", 5) == 0 &&
+                    items[j].token[5] >= '0' && items[j].token[5] <= '9' &&
+                    strncmp(items[j].phrase, "band ", 5) == 0) {
                     continue;
                 }
                 series = strcmp(items[j].token, items[i].token) != 0;

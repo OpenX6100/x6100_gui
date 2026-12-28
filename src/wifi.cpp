@@ -352,14 +352,14 @@ bool wifi_get_ipaddr(char **ip_addr, char **gateway) {
     if (device) {
         ip_cfg = nm_device_get_ip4_config(device);
         if (ip_cfg) {
-            const char * gw = nm_ip_config_get_gateway(ip_cfg);
-            if(gw) {
-                strcpy(*gateway, gw);
-                GPtrArray *addresses = nm_ip_config_get_addresses(ip_cfg);
-                if (addresses->len > 0) {
-                    NMIPAddress *address = (NMIPAddress *)g_ptr_array_index(addresses, 0);
-                    strcpy(*ip_addr, nm_ip_address_get_address(address));
-                }
+            const char *gw = nm_ip_config_get_gateway(ip_cfg);
+            GPtrArray  *addresses = nm_ip_config_get_addresses(ip_cfg);
+            if (addresses->len > 0) {
+                NMIPAddress *address = (NMIPAddress *)g_ptr_array_index(addresses, 0);
+                strcpy(*ip_addr, nm_ip_address_get_address(address));
+                /* a network may have none (a direct link, an access point
+                 * without Internet) */
+                strcpy(*gateway, gw ? gw : "");
                 return true;
             }
         }

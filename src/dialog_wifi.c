@@ -551,7 +551,7 @@ static void update_status_cb(lv_timer_t *t) {
     if (res == (wifi_get_status() == WIFI_CONNECTED)) {
         if (res) {
             lv_label_set_text(label_ip_addr, ip_address);
-            lv_label_set_text(label_gateway, gateway);
+            lv_label_set_text(label_gateway, gateway[0] ? gateway : "N/A");
         } else {
             lv_label_set_text(label_ip_addr, "N/A");
             lv_label_set_text(label_gateway, "N/A");

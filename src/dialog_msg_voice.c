@@ -15,6 +15,7 @@
 #include <sndfile.h>
 #include <dirent.h>
 #include <pthread.h>
+#include <stdatomic.h>
 
 #include <aether_radio/x6100_control/control.h>
 
@@ -44,9 +45,10 @@ typedef enum {
     VOICE_BEACON_IDLE,
 } voice_beacon_t;
 
-static msg_voice_state_t    state = MSG_VOICE_OFF;
+/* Both are set by the buttons (UI thread) and by the sending thread */
+static _Atomic msg_voice_state_t state = MSG_VOICE_OFF;
 static uint32_t             dsp_audio_sub_id = AUDIO_SUB_INVALID;
-static voice_beacon_t       beacon = VOICE_BEACON_OFF;
+static _Atomic voice_beacon_t beacon = VOICE_BEACON_OFF;
 static char                 *path = "/mnt/msg";
 
 static lv_obj_t             *table;
@@ -55,6 +57,7 @@ static SNDFILE              *file = NULL;
 
 static char                 *prev_filename;
 static pthread_t            thread;
+static atomic_bool          play_bt_held;   /* a preview holds the headphones' pause */
 static int16_t              samples_buf[BUF_SIZE];
 
 static void construct_cb(lv_obj_t *parent);
@@ -259,11 +262,18 @@ static const char* get_item() {
 }
 
 /* bt_sink: play the preview on the Bluetooth headphones (listening on),
- * NULL for the codec - always NULL when transmitting. */
+ * NULL for the codec - always NULL when transmitting.
+ * The caller has set state to MSG_VOICE_PLAY, before anything slow: a stop
+ * that comes while the player is being created is then kept. */
 static void play_item(const char *bt_sink) {
+    if (state != MSG_VOICE_PLAY) {      /* stopped already */
+        return;
+    }
+
     const char *item = get_item();
 
     if (!item) {
+        state = MSG_VOICE_OFF;
         return;
     }
 
@@ -280,18 +290,23 @@ static void play_item(const char *bt_sink) {
     SNDFILE *file = sf_open(filename, SFM_READ, &sfinfo);
 
     if (!file) {
+        state = MSG_VOICE_OFF;
         return;
     }
     audio_player_t *player = NULL;
+    bool            codec = false;      /* instead of the headphones */
 
     if (bt_sink) {
         player = audio_create_player_on(bt_sink, sfinfo.samplerate, sfinfo.channels);
+        if (!player) {
+            codec = true;
+            audio_set_play_mode(AUDIO_PLAY_ON);
+        }
     }
     if (!player) {
         player = audio_get_player(sfinfo.samplerate, sfinfo.channels);
     }
 
-    state = MSG_VOICE_PLAY;
     while (state == MSG_VOICE_PLAY) {
         int res = sf_read_short(file, samples_buf, BUF_SIZE);
 
@@ -305,6 +320,9 @@ static void play_item(const char *bt_sink) {
     sf_close(file);
     audio_player_wait(player);
     audio_player_release(player);
+    if (codec) {
+        audio_set_play_mode(AUDIO_PLAY_OFF);
+    }
 }
 
 static void * play_thread(void *arg) {
@@ -315,8 +333,11 @@ static void * play_thread(void *arg) {
     bool bt = bt_audio_playback_begin(bt_sink, sizeof(bt_sink));
 
     if (bt) {
+        atomic_store(&play_bt_held, true);
         play_item(bt_sink);
-        bt_audio_playback_end();
+        if (atomic_exchange(&play_bt_held, false)) {
+            bt_audio_playback_end();
+        }
     } else {
         audio_set_play_mode(AUDIO_PLAY_ON);
         play_item(NULL);
@@ -332,22 +353,26 @@ static void * send_thread(void *arg) {
     pthread_setcancelstate(PTHREAD_CANCEL_ENABLE, NULL);
     pthread_setcanceltype(PTHREAD_CANCEL_ASYNCHRONOUS, NULL);
 
-    msg_update_text_fmt("Sending message");
+    if (state == MSG_VOICE_PLAY) {      /* not stopped already */
+        msg_update_text_fmt("Sending message");
 
-    radio_set_modem(true);
-    play_item(NULL);
-    radio_set_modem(false);
+        radio_set_modem(true);
+        play_item(NULL);
+        radio_set_modem(false);
+    }
 
     void *page_ptr = &page_msg_voice_1;
     scheduler_put(refresh_buttons_on_done, &page_ptr, sizeof(&page_ptr));
 }
 
+/* Never cancelled: a cancel that comes just as a message starts would leave
+ * the radio transmitting. It ends by itself once beacon is OFF. */
 static void * beacon_thread(void *arg) {
     diag_set_source("voice beacon");
-    pthread_setcancelstate(PTHREAD_CANCEL_ENABLE, NULL);
-    pthread_setcanceltype(PTHREAD_CANCEL_ASYNCHRONOUS, NULL);
 
     while (true) {
+        voice_beacon_t now;
+
         switch (beacon) {
             case VOICE_BEACON_OFF:
                 void *page_ptr = &page_msg_voice_1;
@@ -356,6 +381,11 @@ static void * beacon_thread(void *arg) {
 
             case VOICE_BEACON_PLAY:
                 msg_update_text_fmt("Sending message");
+                state = MSG_VOICE_PLAY;
+                if (beacon != VOICE_BEACON_PLAY) {  /* stopped meanwhile */
+                    state = MSG_VOICE_OFF;
+                    break;
+                }
                 radio_set_modem(true);
                 play_item(NULL);
                 radio_set_modem(false);
@@ -363,18 +393,18 @@ static void * beacon_thread(void *arg) {
 
             case VOICE_BEACON_IDLE:
                 msg_update_text_fmt("Beacon pause: %i s", param_i_get(cfg.voice.msg_period()));
-                sleep(param_i_get(cfg.voice.msg_period()));
+                for (int i = param_i_get(cfg.voice.msg_period()) * 20;
+                     i > 0 && beacon == VOICE_BEACON_IDLE; i--) {
+                    usleep(50000);
+                }
                 break;
         }
 
-        switch (beacon) {
-            case VOICE_BEACON_PLAY:
-                beacon = VOICE_BEACON_IDLE;
-                break;
-
-            case VOICE_BEACON_IDLE:
-                beacon = VOICE_BEACON_PLAY;
-                break;
+        /* the other one, unless it was stopped */
+        now = VOICE_BEACON_PLAY;
+        if (!atomic_compare_exchange_strong(&beacon, &now, VOICE_BEACON_IDLE)) {
+            now = VOICE_BEACON_IDLE;
+            atomic_compare_exchange_strong(&beacon, &now, VOICE_BEACON_PLAY);
         }
     }
     return NULL;
@@ -410,11 +440,17 @@ static bool textarea_window_edit_ok_cb() {
     return true;
 }
 
+/* Stop the beacon in its pause and wait for its thread (50 ms at most, or
+ * the start of a message that is just being given up). */
+static void beacon_end(void) {
+    beacon = VOICE_BEACON_OFF;
+    state = MSG_VOICE_OFF;
+    pthread_join(thread, NULL);
+}
+
 static void tx_cb(void * s, lv_msg_t * msg) {
     if (beacon == VOICE_BEACON_IDLE) {
-        pthread_cancel(thread);
-        pthread_join(thread, NULL);
-        beacon = VOICE_BEACON_OFF;
+        beacon_end();
 
         buttons_unload_page();
         buttons_load_page(&page_msg_voice_1);
@@ -465,11 +501,15 @@ static void construct_cb(lv_obj_t *parent) {
 
 static void destruct_cb() {
     audio_set_play_mode(AUDIO_PLAY_OFF);
-    bt_audio_playback_end();
 
     if (beacon == VOICE_BEACON_IDLE) {
-        pthread_cancel(thread);
-        pthread_join(thread, NULL);
+        beacon_end();
+    }
+    /* The headphones' pause, only if a preview still held
+     * it: bt_audio.c counts them, and one given back twice would take
+     * another's (OpenVoiceCommand's, the TTS's). */
+    if (atomic_exchange(&play_bt_held, false)) {
+        bt_audio_playback_end();
     }
 
     if (state == MSG_VOICE_RECORD) {
@@ -513,6 +553,7 @@ static void key_cb(lv_event_t * e) {
 
 void dialog_msg_voice_send_cb(button_data_t *btn_data) {
     if (state == MSG_VOICE_OFF) {
+        state = MSG_VOICE_PLAY;
         pthread_create(&thread, NULL, send_thread, NULL);
 
         buttons_unload_page();
@@ -539,9 +580,7 @@ void dialog_msg_voice_beacon_cb(button_data_t *btn_data) {
 static void beacon_stop_cb(button_data_t *btn_data) {
     switch (state) {
         case MSG_VOICE_OFF:
-            pthread_cancel(thread);
-            pthread_join(thread, NULL);
-            beacon = VOICE_BEACON_OFF;
+            beacon_end();
 
             buttons_unload_page();
             buttons_load_page(&page_msg_voice_1);
@@ -604,6 +643,7 @@ static void rec_stop_cb(button_data_t *btn_data) {
 
 void dialog_msg_voice_play_cb(button_data_t *btn_data) {
     if (state == MSG_VOICE_OFF) {
+        state = MSG_VOICE_PLAY;
         pthread_create(&thread, NULL, play_thread, NULL);
 
         buttons_unload_page();

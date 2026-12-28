@@ -212,6 +212,12 @@ audio_player_t *audio_get_player(uint32_t sample_rate, uint32_t ch) {
     return audio_create_player(sample_rate, ch);
 }
 
+static void bt_stream_state_cb(pa_stream *s, void *userdata) {
+    (void)s;
+    (void)userdata;
+    pa_threaded_mainloop_signal(mloop, 0);
+}
+
 /* Bluetooth listening plays TTS, the voice message preview and
  * recordings on the headphones' sink instead of the radio's codec.
  * DONT_MOVE: if the headphones go away the stream ends rather than
@@ -247,6 +253,27 @@ audio_player_t *audio_create_player_on(const char *device, uint32_t sample_rate,
         return NULL;
     }
     pa_stream_set_write_callback(stream, stream_write_callback, NULL);
+    /* Ready before anything is written: a write to a stream still being
+     * created fails, and a beep is a single write. PulseAudio ends every
+     * connect in READY, FAILED or TERMINATED, each a state change. */
+    pa_stream_set_state_callback(stream, bt_stream_state_cb, NULL);
+    for (;;) {
+        pa_stream_state_t st = pa_stream_get_state(stream);
+
+        if (st == PA_STREAM_READY) {
+            break;
+        }
+        if (!PA_STREAM_IS_GOOD(st)) {
+            pa_stream_set_state_callback(stream, NULL, NULL);
+            pa_stream_disconnect(stream);
+            pa_stream_unref(stream);
+            pa_threaded_mainloop_unlock(mloop);
+            free(player);
+            LV_LOG_ERROR("BT player on %s failed", device);
+            return NULL;
+        }
+        pa_threaded_mainloop_wait(mloop);
+    }
     pa_stream_cork(stream, 1, NULL, NULL);
     pa_threaded_mainloop_unlock(mloop);
 
