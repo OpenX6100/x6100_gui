@@ -648,6 +648,23 @@ static const char *digi_window(void)
     return NULL;
 }
 
+/* RIT, XIT and split: not to be set in a digital-mode window. It sends on
+ * the frequency it shows, XIT or split would move the transmission off it
+ * (their marks are hidden there), and they stay after it is closed.
+ * Switching them off is always fine. Says why when it is refused. */
+static bool digi_offset_ok(void)
+{
+    const char *w = digi_window();
+    char        buf[96];
+
+    if (w == NULL) {
+        return true;
+    }
+    snprintf(buf, sizeof(buf), "not while the %s window is open", w);
+    say(buf);
+    return false;
+}
+
 /* In a digital-mode window: above its power the setting stays as it is
  * (the window would cap it anyway) and the radio says why. */
 static bool digi_power_ok(float watts)
@@ -831,7 +848,17 @@ static void walk_start(int32_t target)
 static bool     forget_armed;           /* "bluetooth forget" said once */
 static uint32_t forget_when;
 
-/* `phrase`: what was said, as ovcd heard it (the answer repeats it) */
+/* What the radio would transmit with: WSPR has a power of its own. */
+static float tx_power_w(void)
+{
+#ifdef HAVE_WSPR
+    if (wspr_open()) {
+        return (float)wspr_app_get_tx_pwr_mw() / 1000.0f;
+    }
+#endif
+    return param_f_get(cfg.pwr());
+}
+
 /* Every window closed, as "close" said until none is left: the CHANNELS
  * overlay, RTTY, the dialog. False when CHANNELS stays open (a channel
  * being edited). */
@@ -854,6 +881,7 @@ static bool close_windows(void)
     return true;
 }
 
+/* `phrase`: what was said, as ovcd heard it (the answer repeats it) */
 static void run(const cmd_t *c, const char *phrase)
 {
     char buf[96];
@@ -906,6 +934,9 @@ static void run(const cmd_t *c, const char *phrase)
 
         case K_CTRL:
         case K_CTRL_TO:
+            if ((c->a == CTRL_RIT || c->a == CTRL_XIT) && !digi_offset_ok()) {
+                break;
+            }
             if (c->a == CTRL_FILTER_BW && digi_window() != NULL) {
                 /* its waterfall and decoding use the filter it opened with */
                 snprintf(buf, sizeof(buf), "the filter is set by the %s window", digi_window());
@@ -916,9 +947,14 @@ static void run(const cmd_t *c, const char *phrase)
                 !digi_power_ok(param_f_get(cfg.pwr()) + c->b / 10.0f)) {
                 break;
             }
-            if (c->kind == K_CTRL_TO) {
+            if (c->kind == K_CTRL_TO && c->cp) {
+                /* the filter: the width said, not the nearest one the
+                 * knob's 20 Hz steps reach (250 gave 240 or 260) */
+                cparam_i_set((*c->cp)(), c->b);
+                voice_ctrl_apply((cfg_ctrl_t)c->a, 0, buf, sizeof(buf));
+            } else if (c->kind == K_CTRL_TO) {
                 int32_t unit = ctrl_unit((cfg_ctrl_t)c->a);
-                int32_t now = c->cp ? cparam_i_get((*c->cp)()) : param_i_get((*c->p)());
+                int32_t now = param_i_get((*c->p)());
                 int32_t d = c->b - now;
 
                 /* to the nearest step: the knob's value is a whole number of them */
@@ -926,6 +962,10 @@ static void run(const cmd_t *c, const char *phrase)
                                  buf, sizeof(buf));
             } else {
                 voice_ctrl_apply((cfg_ctrl_t)c->a, c->b, buf, sizeof(buf));
+            }
+            if (buf[0] == '\0' && c->a == CTRL_IF_SHIFT) {
+                say("I F shift is not supported by this radio's base firmware");
+                break;
             }
             say(buf);
             break;
@@ -940,6 +980,9 @@ static void run(const cmd_t *c, const char *phrase)
                 break;
             }
 #endif
+            if (c->a && c->p == &cfg.band.split && !digi_offset_ok()) {
+                break;
+            }
             param_i_set((*c->p)(), c->a);
             say(phrase);
             break;
@@ -1276,7 +1319,7 @@ static void run(const cmd_t *c, const char *phrase)
             int32_t     f = cparam_i_get(cfg.cur.fg_freq());
             const char *b = adif_band_name((uint64_t)f);
             const char *m = mode_name((x6100_mode_t)cparam_i_get(cfg.cur.mode()));
-            float       w = param_f_get(cfg.pwr());
+            float       w = tx_power_w();
             int         v = (int)param_i_get(cfg.volume());
             int         mhz = f / 1000000;
             int         khz = (f / 1000) % 1000;
@@ -1627,17 +1670,36 @@ static void *bt_capture(void *arg)
 
 /* VOX is off while a command is spoken, whichever microphone listens:
  * the radio's microphone hears the operator too, and nobody can tell
- * what the base board's VOX does in record mode. Back as set after. */
-static bool vox_held;
+ * what the base board's VOX does in record mode. Back as set, but only
+ * VOX_BACK_MS after listening has ended and the microphone path is as it
+ * was: the last words of someone still talking are not to key it. */
+#define VOX_BACK_MS 2000
+
+static bool        vox_held;
+static lv_timer_t *vox_timer;
+
+static void vox_back_cb(lv_timer_t *t)
+{
+    (void)t;
+    vox_timer = NULL;                   /* a one-shot: LVGL deletes it */
+    vox_held = false;
+    x6100_control_vox_set(param_i_get(cfg.vox.on()) != 0);
+}
 
 static void vox_hold(bool on)
 {
-    if (on && !vox_held && param_i_get(cfg.vox.on())) {
-        x6100_control_vox_set(false);
-        vox_held = true;
-    } else if (!on && vox_held) {
-        vox_held = false;
-        x6100_control_vox_set(param_i_get(cfg.vox.on()) != 0);
+    if (on) {
+        if (vox_timer) {                /* the next command, soon after */
+            lv_timer_del(vox_timer);
+            vox_timer = NULL;
+        }
+        if (param_i_get(cfg.vox.on())) {
+            x6100_control_vox_set(false);
+            vox_held = true;
+        }
+    } else if (vox_held && !vox_timer) {
+        vox_timer = lv_timer_create(vox_back_cb, VOX_BACK_MS, NULL);
+        lv_timer_set_repeat_count(vox_timer, 1);
     }
 }
 
@@ -1684,7 +1746,7 @@ static void mic_open(void)
 static void mic_close(void)
 {
     atomic_store(&audio_on, false);
-    vox_hold(false);
+    vox_hold(false);                    /* back later, not now */
     if (mic_bt) {
         struct timespec ts;
 
