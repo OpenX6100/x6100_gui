@@ -26,6 +26,7 @@ static void destruct_cb();
 static void key_cb(lv_event_t *e);
 
 static SettingsPage page;
+static bool         start_on_voice = false;    /* dialog_settings_show_voice() */
 
 static button_data_t btn_general = {
     .type  = BTN_TEXT,
@@ -105,11 +106,24 @@ static void load_info_page(button_data_t *btn_data) {
 static void construct_cb(lv_obj_t *parent) {
     dialog.obj  = dialog_init(parent);
     page.dialog = &dialog;
+    if (start_on_voice) {
+        start_on_voice = false;
+        load_voice_page(&btn_voice);
+        return;
+    }
     make_general_page(page);
     for (auto &&btn : btn_page.items) {
         buttons_mark(btn, false);
     }
     buttons_mark(&btn_general, true);
+}
+
+void dialog_settings_show_voice(void) {
+    if (dialog_type_is_run(&dialog)) {
+        load_voice_page(&btn_voice);
+    } else {
+        start_on_voice = true;  /* the next construct_cb */
+    }
 }
 
 static void destruct_cb() {

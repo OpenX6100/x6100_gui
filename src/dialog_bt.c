@@ -851,3 +851,60 @@ static void mic_gain_down_cb(button_data_t *item)
 {
     mic_gain_step(item, -1);
 }
+
+/* ---- spoken commands ---------------------------------------------------- */
+
+bool dialog_bt_voice(dialog_bt_voice_t what)
+{
+    bt_dev_t dev;
+    uint16_t row, col;
+
+    if (!dialog.run || table == NULL) {
+        return false;
+    }
+    switch (what) {
+        case DIALOG_BT_SCAN:
+            scan_cb(&btn_scan);
+            break;
+
+        case DIALOG_BT_CONNECT:
+        case DIALOG_BT_DISCONNECT:
+            if (!selected_device(&dev)) {
+                msg_update_text_fmt("No device selected");
+            } else if (dev.connected == (what == DIALOG_BT_DISCONNECT)) {
+                connect_cb(&btn_connect);
+            } else {
+                msg_update_text_fmt("%s is %s", dev.name,
+                                    dev.connected ? "connected" : "not connected");
+            }
+            break;
+
+        case DIALOG_BT_FORGET:
+            forget_hold_cb(&btn_forget);
+            break;
+
+        case DIALOG_BT_NEXT:
+        case DIALOG_BT_PREV:
+            if (row_count == 0) {
+                msg_update_text_fmt("No devices - say bluetooth scan");
+                break;
+            }
+            lv_table_get_selected_cell(table, &row, &col);
+            if (row >= row_count) {
+                row = 0;
+            } else if (what == DIALOG_BT_NEXT) {
+                row = (uint16_t)((row + 1) % row_count);
+            } else {
+                row = (uint16_t)((row + row_count - 1) % row_count);
+            }
+            /* LVGL 8.3 has no setter for the selected cell */
+            ((lv_table_t *)table)->row_act = row;
+            ((lv_table_t *)table)->col_act = 0;
+            lv_obj_invalidate(table);
+            if (selected_device(&dev)) {
+                msg_update_text_fmt("%s", dev.name);
+            }
+            break;
+    }
+    return true;
+}

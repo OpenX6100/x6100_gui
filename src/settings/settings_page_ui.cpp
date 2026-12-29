@@ -63,6 +63,7 @@ static action_items_t long_action_items[] = {
     {.label = " Mute ",            .action = ACTION_MUTE        },
     {.label = " Voice mode ",      .action = ACTION_VOICE_MODE  },
     {.label = " Battery info ",    .action = ACTION_BAT_INFO    },
+    {.label = " OpenVoiceCommand ", .action = ACTION_VOICE_CMD  },
     {.label = " APP RTTY ",        .action = ACTION_APP_RTTY    },
     {.label = " APP FT8/4/2 ",     .action = ACTION_APP_FT8     },
     {.label = " APP SWR Scan ",    .action = ACTION_APP_SWRSCAN },
@@ -147,6 +148,7 @@ static action_items_t hmic_action_items[] = {
     {.label = " Battery info ",    .action = ACTION_BAT_INFO  },
     {.label = " NR toggle ",       .action = ACTION_NR_TOGGLE },
     {.label = " NB toggle ",       .action = ACTION_NB_TOGGLE },
+    {.label = " OpenVoiceCommand ", .action = ACTION_VOICE_CMD },
     {.label = NULL,                .action = ACTION_NONE      }
 };
 

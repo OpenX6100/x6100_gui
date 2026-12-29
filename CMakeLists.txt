@@ -57,6 +57,10 @@ else()
         install(FILES tools/map_data/js8_map.bin DESTINATION share/x6100/js8)
         # Callsign -> country for the FT8/FT4 table and JS8's map (AD1C, country-files.com)
         install(FILES third-party/cty/cty.dat DESTINATION share/x6100)
+
+        # OpenVoiceCommand's recogniser (ovcd, GPL-3.0) is not part of this
+        # program: the Buildroot package openvoicecommand installs it from
+        # openvoicecommand/ to /usr/share/openvoicecommand.
 endif()
 
 

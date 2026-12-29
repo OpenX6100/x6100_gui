@@ -16,6 +16,19 @@ extern "C" {
 
 extern dialog_t *dialog_bt;
 
+/* Spoken commands (voice_cmd.c) acting on the open window, as its
+ * buttons do. False when the window is not open. */
+typedef enum {
+    DIALOG_BT_SCAN,
+    DIALOG_BT_CONNECT,          /* the highlighted device, if not connected */
+    DIALOG_BT_DISCONNECT,       /* the highlighted device, if connected */
+    DIALOG_BT_FORGET,           /* the highlighted device */
+    DIALOG_BT_NEXT,             /* highlight the next device */
+    DIALOG_BT_PREV,             /* highlight the one before */
+} dialog_bt_voice_t;
+
+bool dialog_bt_voice(dialog_bt_voice_t what);
+
 #ifdef __cplusplus
 }
 #endif

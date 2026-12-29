@@ -18,6 +18,10 @@ extern "C" {
 
 extern dialog_t *dialog_settings;
 
+/* Settings > Voice (OpenVoiceCommand's settings, help and commands): at
+ * once when Settings is open, else when it opens next. */
+void dialog_settings_show_voice(void);
+
 #ifdef __cplusplus
 }
 #endif

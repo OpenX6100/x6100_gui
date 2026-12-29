@@ -325,13 +325,16 @@ void audio_player_release(audio_player_t *player) {
 
     if (player == &default_player) return;
 
-    pa_stream_disconnect(player->stream);
-
+    /* The threaded mainloop's lock, as every other call on the stream:
+     * without it the disconnect can race the mainloop and the stream
+     * stays behind on the sink. */
+    pa_threaded_mainloop_lock(mloop);
     pa_stream_set_write_callback(player->stream, NULL, NULL);
     pa_stream_set_read_callback(player->stream, NULL, NULL);
     pa_stream_set_state_callback(player->stream, NULL, NULL);
-
+    pa_stream_disconnect(player->stream);
     pa_stream_unref(player->stream);
+    pa_threaded_mainloop_unlock(mloop);
 
     free(player);
 }

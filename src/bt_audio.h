@@ -120,6 +120,17 @@ bool bt_audio_headset_ptt(void);
 bool bt_audio_playback_begin(char *sink, size_t sink_sz);
 void bt_audio_playback_end(void);
 
+/* Spoken commands (OpenVoiceCommand) from the headset microphone, while
+ * listening plays into connected headphones. Puts the card in HFP if it
+ * isn't (one to two seconds), mutes the listening loopback and copies
+ * the microphone source name into `src`. Blocks for up to a few seconds: not on the LVGL
+ * thread. False when not listening, during PTT or without a microphone.
+ * After true, bt_audio_mic_end() when done: if it was this that switched
+ * the card to HFP, it goes back to A2DP (a second or two), unless PTT has
+ * been keyed meanwhile. */
+bool bt_audio_mic_begin(char *src, size_t src_sz);
+void bt_audio_mic_end(void);
+
 #ifdef __cplusplus
 }
 #endif

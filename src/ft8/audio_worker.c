@@ -125,6 +125,13 @@ static void decode_cb(const char *text, int snr, float freq_hz, float time_sec, 
     }
 }
 
+static void extra_decode_cb(const char *text, int snr, float freq_hz, float time_sec, bool odd, int64_t start_ms,
+                            void *user) {
+    slot_info_t  info = {.odd = odd, .start_ms = start_ms};
+    decode_ctx_t dc   = {.w = (audio_worker_t *)user, .info = &info};
+    decode_cb(text, snr, freq_hz, time_sec, &dc);
+}
+
 /* ---------- RX frame pump --------------------------------------------- */
 
 static void rx_consume_frames(audio_worker_t *w, const slot_info_t *info,
@@ -195,22 +202,9 @@ static void *worker_main(void *arg) {
             info.start_ms = start_ms;
         }
 
-        bool tick_done = false;
-
-        /* FT2: a transmission must start within 0.8 s of its slot and
-         * lasts 2.52 s, but the last decode of the slot just ended takes
-         * up to 0.5 s on the radio. So on_tick (which starts a pending
-         * TX) runs first, the last decode after it; its decodes almost
-         * always arrived during the slot already. */
-        if (new_slot && (int)w->proto == (int)FTX_PROTOCOL_FT2 && w->cb.on_tick) {
-            slot_info_t next = info;
-
-            next.odd      = new_odd;
-            next.start_ms = start_ms;
-            w->cb.on_tick(&next, true, sec_since_slot_start, w->cb.ctx);
-            tick_done = true;
-        }
-
+        /* Before the frames: a full slot goes to the extra passes as it fills,
+         * just ahead of the boundary. */
+        ftx_worker_extra_slot(info.odd, info.start_ms);
         rx_consume_frames(w, &info, sec_since_slot_start);
 
         if (new_slot) {
@@ -227,9 +221,12 @@ static void *worker_main(void *arg) {
             info.start_ms = start_ms;
         }
 
-        if (w->cb.on_tick && !tick_done) {
+        if (w->cb.on_tick) {
             w->cb.on_tick(&info, new_slot, sec_since_slot_start, w->cb.ctx);
         }
+
+        /* What the extra passes have found (FT8/FT4, ft8/worker.c) */
+        ftx_worker_decode_more(extra_decode_cb, w);
 
         if (!new_slot && !atomic_load(&w->stop_req)) {
             msleep_interruptible(w, 100);

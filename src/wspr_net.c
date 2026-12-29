@@ -104,12 +104,9 @@ static void url_enc(char *out, size_t cap, const char *in) {
     out[o] = '\0';
 }
 
-/* Start of the slot that just ended: decoding finishes about 116 s into
- * it, so a minute back, rounded down to the even minute, is inside it. */
-void wspr_net_slot_time(char date[16], char hhmm[16]) {
-    time_t    t = time(NULL) - 60;
+void wspr_net_slot_time(int64_t slot, char date[16], char hhmm[16]) {
+    time_t    t = (time_t)slot;
     struct tm tm;
-    t -= t % 120;
     gmtime_r(&t, &tm);
     strftime(date, 16, "%y%m%d", &tm);
     strftime(hhmm, 16, "%H%M", &tm);
@@ -332,11 +329,14 @@ static void flush_spots(void) {
 static void save_spot(const char *date, const char *hhmm, const wspr_spot_t *s, double mhz) {
     if (file_len > sizeof(file_buf) - 128) flush_spots();
     /* wsprd's wspr_spots.txt: date time sync snr dt MHz call grid dBm
-     * drift cycles jitter (sync, cycles, jitter not measured here: 0) */
+     * drift cycles jitter (sync, cycles, jitter not measured here: 0).
+     * FST4W: one more column, so that a WSPR line stays wsprd's. */
+    char dbm[8] = "--";     /* FST4W type 3 carries no power */
+    if (s->power_dbm >= 0) snprintf(dbm, sizeof(dbm), "%2d", s->power_dbm);
     int n = snprintf(file_buf + file_len, sizeof(file_buf) - file_len,
-                     "%s %s %2d %4d %5.1f %11.6f  %-6s %-4s %2d %4d %4d %4d\n", date, hhmm, 0,
-                     (int)lroundf(s->snr_db), (double)s->dt_s, mhz, s->callsign, s->locator, s->power_dbm, 0,
-                     0, 0);
+                     "%s %s %2d %4d %5.1f %11.6f  %-6s %-4s %s %4d %4d %4d%s\n", date, hhmm, 0,
+                     (int)lroundf(s->snr_db), (double)s->dt_s, mhz, s->callsign, s->locator, dbm, 0,
+                     0, 0, s->mode == WSPR_SPOT_FST4W ? "  FST4W" : "");
     if (n > 0 && (size_t)n < sizeof(file_buf) - file_len) file_len += (size_t)n;
 }
 
@@ -363,10 +363,11 @@ void wspr_net_spot(const wspr_spot_t *spot, const wspr_net_station_t *me) {
     double rqrg = me->dial_hz / 1e6;
     double tqrg = (me->dial_hz + (double)spot->freq_hz) / 1e6;   /* centre of the 4 tones */
 
-    wspr_net_slot_time(date, hhmm);
+    wspr_net_slot_time(spot->slot, date, hhmm);
     save_spot(date, hhmm, spot, tqrg);
 
     if (!wspr_net_enabled() || !me_ok(me)) return;
+    if (spot->power_dbm < 0) return;    /* FST4W type 3 carries no power */
 
     /* Type 3: "<K1ABC>" goes up as K1ABC, as WSJT-X sends it; "<...>"
      * (a hash no call heard here names) not at all. */
@@ -383,9 +384,11 @@ void wspr_net_spot(const wspr_spot_t *spot, const wspr_net_station_t *me) {
     url_enc(tcall, sizeof(tcall), call);
     snprintf(body, sizeof(body),
              "function=wspr&rcall=%s&rgrid=%s&rqrg=%.6f&date=%s&time=%s&sig=%d&dt=%.1f"
-             "&drift=0&tqrg=%.6f&tcall=%s&tgrid=%s&dbm=%d&version=" VERSION_TAG "&mode=2",
+             "&drift=0&tqrg=%.6f&tcall=%s&tgrid=%s&dbm=%d&version=" VERSION_TAG "&mode=%d",
              rcall, me->grid, rqrg, date, hhmm, (int)lroundf(spot->snr_db), (double)spot->dt_s, tqrg,
-             tcall, spot->locator, spot->power_dbm);
+             tcall, spot->locator, spot->power_dbm,
+             /* WSJT-X's codes (WSPRNet::encode_mode): 2 WSPR-2, 3 FST4W-120 */
+             spot->mode == WSPR_SPOT_FST4W ? 3 : 2);
 
     pthread_mutex_lock(&mux);
     enqueue(body);
@@ -443,6 +446,7 @@ void wspr_net_fetch_heard(const char *call, uint32_t dial_hz) {
 void wspr_net_forget(void) {
     pthread_mutex_lock(&mux);
     gen++;
+    fetch_pending = false;  /* sent now, it would carry the new gen */
     pthread_mutex_unlock(&mux);
 }
 

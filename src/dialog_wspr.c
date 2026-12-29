@@ -77,18 +77,37 @@
  * window sits 1400 to 1600 Hz above each one. 80 m is the Region 1
  * value, which replaced the older 3592.6 kHz.
  *
+ * 60 m is 5364.7 kHz: WSPR on 5366.1-5366.3 kHz, at the top of the
+ * WRC-15 band (5351.5-5366.5 kHz). The older 5287.2 kHz put it on
+ * 5288.6-5288.8 kHz, outside that band and outside the US channels.
+ *
  * 2 m is omitted deliberately: the radio does not reach it, and an
  * entry that cannot be tuned would only be a trap in the band list.
+ *
+ * Receive only (rx_only, wspr_app.c refuses to key there):
+ * - 2200 m (136.0 kHz, WSPR 137.4-137.6 kHz) and 630 m (474.2 kHz, WSPR
+ *   475.6-475.8 kHz): the radio transmits from 160 m up, and its 160 m
+ *   low-pass filter would let the harmonics of a 630 m signal into the
+ *   AM broadcast band. Most LF/MF beacons now send FST4W, which the
+ *   window decodes too (fst4w_decode.c).
+ * - 8 m (40.680 MHz, WSPR 40.6814-40.6816 MHz, where the European 8 m
+ *   beacons are heard): not an amateur band in most countries, Poland
+ *   included, and the radio has no 8 m transmit range.
+ * The receiver is specified for 0.5-30 and 50-54 MHz, so how well it
+ * hears these depends on the radio and the antenna.
  */
 typedef struct {
     const char *label;
     uint32_t    dial_hz;
+    bool        rx_only;        /* never transmit here */
 } wspr_band_t;
 
 static const wspr_band_t wspr_bands[] = {
+    {"2200m",   136000, true},
+    {"630m",    474200, true},
     {"160m",   1836600},
     {"80m",    3568600},
-    {"60m",    5287200},
+    {"60m",    5364700},
     {"40m",    7038600},
     {"30m",   10138700},
     {"20m",   14095600},
@@ -96,6 +115,7 @@ static const wspr_band_t wspr_bands[] = {
     {"15m",   21094600},
     {"12m",   24924600},
     {"10m",   28124600},
+    {"8m",    40680000, true},
     {"6m",    50293000},
 };
 
@@ -222,12 +242,15 @@ static buttons_page_t btn_page_3 = {
     {&button_page_3, &button_net, NULL, NULL, NULL}
 };
 
+static bool back_cb(void);
+
 static dialog_t dialog = {
     .run = false,
     .construct_cb = construct_cb,
     .destruct_cb = destruct_cb,
     .rotary_cb = rotary_cb,
     .key_cb = key_cb,
+    .back_cb = back_cb,
 };
 
 dialog_t *dialog_wspr = &dialog;
@@ -277,9 +300,17 @@ static void load_band(int8_t dir)
     cparam_i_set(cfg.cur.fg_freq(), (int32_t)wspr_bands[idx].dial_hz);
     cparam_i_set(cfg.cur.mode(), x6100_mode_usb_dig);
 
-    msg_update_text_fmt("WSPR %s  %u.%03u MHz", wspr_bands[idx].label,
-                        (unsigned)(wspr_bands[idx].dial_hz / 1000000u),
-                        (unsigned)((wspr_bands[idx].dial_hz / 1000u) % 1000u));
+    if (wspr_bands[idx].dial_hz < 1000000u) {
+        msg_update_text_fmt("WSPR %s  %u.%u kHz%s", wspr_bands[idx].label,
+                            (unsigned)(wspr_bands[idx].dial_hz / 1000u),
+                            (unsigned)((wspr_bands[idx].dial_hz / 100u) % 10u),
+                            wspr_bands[idx].rx_only ? ", receive only" : "");
+    } else {
+        msg_update_text_fmt("WSPR %s  %u.%03u MHz%s", wspr_bands[idx].label,
+                            (unsigned)(wspr_bands[idx].dial_hz / 1000000u),
+                            (unsigned)((wspr_bands[idx].dial_hz / 1000u) % 1000u),
+                            wspr_bands[idx].rx_only ? ", receive only" : "");
+    }
 }
 
 static void clean_screen(void)
@@ -303,6 +334,7 @@ static void change_band(int8_t dir)
      * the old band's. Then the new band and its dial for WSPRnet. */
     wspr_app_set_active(false);
     load_band(dir);
+    wspr_app_set_rx_only(wspr_bands[cur_band].rx_only);
     wspr_app_set_dial(wspr_bands[cur_band].dial_hz);
     wspr_app_set_active(true);  /* a new chain: the baseband was the old band's */
     clean_screen();
@@ -332,15 +364,14 @@ static void band_down_cb(button_data_t *b)
 
 /*
  * The timestamp a spot carries is the start of the slot it was heard
- * in, not the moment decoding finished. Decoding runs after the window
- * closes, roughly 116 s in, so rounding the current time down to the
- * previous even minute gives the right label.
+ * in, not the moment decoding finished: FST4W's decode can end in the
+ * next slot.
  */
-static void slot_time_str(char *out, size_t out_sz)
+static void slot_time_str(int64_t slot, char *out, size_t out_sz)
 {
     char date[16], hhmm[16];
 
-    wspr_net_slot_time(date, hhmm);   /* the time WSPRnet gets too */
+    wspr_net_slot_time(slot, date, hhmm);   /* the time WSPRnet gets too */
     snprintf(out, out_sz, "%s", hhmm);
 }
 
@@ -357,20 +388,28 @@ static void on_spot(const wspr_spot_t *spot, void *ctx)
     memset(&cd, 0, sizeof(cd));
     cd.cell_type = CELL_RX_MSG;
 
-    slot_time_str(when, sizeof(when));
+    slot_time_str(spot->slot, when, sizeof(when));
 
     /*
      * SNR and distance are drawn separately by table_view, right
      * aligned, so they must not be repeated in the text.
      */
+    /* FST4W spots (fst4w_decode.c) end in "F"; type 3 has no power */
+    char pwr[8];
+    const char *f4 = spot->mode == WSPR_SPOT_FST4W ? " F" : "";
+
+    if (spot->power_dbm >= 0)
+        snprintf(pwr, sizeof(pwr), "%2d", spot->power_dbm);
+    else
+        snprintf(pwr, sizeof(pwr), "--");
     if (compact) {
-        snprintf(cd.text, sizeof(cd.text), "%s  %-6s %-4s %2d dBm  %.1f Hz",
-                 when, spot->callsign, spot->locator, spot->power_dbm,
-                 (double)spot->freq_hz);
+        snprintf(cd.text, sizeof(cd.text), "%s  %-6s %-4s %s dBm  %.1f Hz%s",
+                 when, spot->callsign, spot->locator, pwr,
+                 (double)spot->freq_hz, f4);
     } else {
         /* Large: the audio offset does not fit before the distance. */
-        snprintf(cd.text, sizeof(cd.text), "%s %-6s %-4s %2d dBm",
-                 when, spot->callsign, spot->locator, spot->power_dbm);
+        snprintf(cd.text, sizeof(cd.text), "%s %-6s %-4s %s dBm%s",
+                 when, spot->callsign, spot->locator, pwr, f4);
     }
 
     cd.meta.local_snr = (int16_t)lroundf(spot->snr_db);
@@ -501,6 +540,9 @@ static void tx_press_cb(button_data_t *b)
     if (next == 0) {
         wspr_app_stop_tx();     /* off means off, not after this one */
         msg_update_text_fmt("WSPR transmit disabled");
+    } else if (cur_band >= 0 && wspr_bands[cur_band].rx_only) {
+        /* kept, for the next band that transmits; here it never keys */
+        msg_update_text_fmt("WSPR %s is receive only", wspr_bands[cur_band].label);
     } else if (next == 1) {
         msg_update_text_fmt("WSPR TX every slot - test only");
     } else {
@@ -583,6 +625,16 @@ static void show_map_cb(button_data_t *b)
         wspr_map_shown())
         msg_update_text_fmt("Map: turn MFK to pick a station. Hold: Auto/Close-in/World");
     buttons_refresh(b);
+}
+
+/* "back" (OpenVoiceCommand) on the map: the list again, as Show: List;
+ * ESC there would close the window. */
+static bool back_cb(void)
+{
+    if (!wspr_map_shown())
+        return false;
+    show_map_cb(&button_show_map);
+    return true;
 }
 
 /* ---- WSPRnet (wspr_net.c) -------------------------------------------- */
@@ -895,6 +947,7 @@ static void construct_cb(lv_obj_t *parent)
 
     wspr_app_init();
     wspr_app_set_ui_cb(&ui_cb);
+    wspr_app_set_rx_only(wspr_bands[cur_band].rx_only);
     wspr_app_set_dial(wspr_bands[cur_band].dial_hz);
     wspr_app_set_active(true);
 

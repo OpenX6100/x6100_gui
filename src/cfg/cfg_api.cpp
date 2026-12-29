@@ -49,6 +49,7 @@ static ParamInt *cfg_moni(void) { return param_ref<ParamInt>(cfg_instance().p_mo
 static ParamInt *cfg_ant_id(void) { return param_ref<ParamInt>(cfg_instance().p_ant_id); }
 static ParamInt *cfg_atu_enabled(void) { return param_ref<ParamInt>(cfg_instance().p_atu_enabled); }
 static ParamInt *cfg_cat_baud(void) { return param_ref<ParamInt>(cfg_instance().p_cat_baud); }
+static ParamInt *cfg_lan_tx_audio(void) { return param_ref<ParamInt>(cfg_instance().p_lan_tx_audio); }
 static ParamInt *cfg_show_meter_values(void) { return param_ref<ParamInt>(cfg_instance().p_show_meter_values); }
 static ParamInt *cfg_s_meter_offset(void) { return param_ref<ParamInt>(cfg_instance().p_s_meter_offset); }
 static ParamInt *cfg_display_invert(void) { return param_ref<ParamInt>(cfg_instance().p_display_invert); }
@@ -167,6 +168,8 @@ static ParamInt *cfg_voice_rate(void) { return param_ref<ParamInt>(cfg_instance(
 static ParamInt *cfg_voice_pitch(void) { return param_ref<ParamInt>(cfg_instance().p_voice_pitch); }
 static ParamInt *cfg_voice_volume(void) { return param_ref<ParamInt>(cfg_instance().p_voice_volume); }
 static ParamInt *cfg_voice_msg_period(void) { return param_ref<ParamInt>(cfg_instance().p_voice_msg_period); }
+static ParamInt *cfg_voice_cmd_mic(void) { return param_ref<ParamInt>(cfg_instance().p_voice_cmd_mic); }
+static ParamInt *cfg_voice_cmd_load(void) { return param_ref<ParamInt>(cfg_instance().p_voice_cmd_load); }
 static ParamFloat *cfg_play_gain_db(void) { return param_ref<ParamFloat>(cfg_instance().p_play_gain_db); }
 static ParamFloat *cfg_rec_gain_db(void) { return param_ref<ParamFloat>(cfg_instance().p_rec_gain_db); }
 static ParamInt *cfg_rtty_center(void) { return param_ref<ParamInt>(cfg_instance().p_rtty_center); }
@@ -265,6 +268,7 @@ extern "C" const cfg_refs_t cfg = {
     .ant_id = &cfg_ant_id,
     .atu_enabled = &cfg_atu_enabled,
     .cat_baud = &cfg_cat_baud,
+    .lan_tx_audio = &cfg_lan_tx_audio,
 
     .qth = &cfg_qth,
     .callsign = &cfg_callsign,
@@ -437,6 +441,8 @@ extern "C" const cfg_refs_t cfg = {
         .pitch = &cfg_voice_pitch,
         .volume = &cfg_voice_volume,
         .msg_period = &cfg_voice_msg_period,
+        .cmd_mic = &cfg_voice_cmd_mic,
+        .cmd_load = &cfg_voice_cmd_load,
     },
     .audio = {
         .play_gain_db = &cfg_play_gain_db,

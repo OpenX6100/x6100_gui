@@ -25,6 +25,7 @@
 #include "meter.h"
 #include "band_info.h"
 #include "tx_info.h"
+#include "radio_busy.h"
 #include "mfk.h"
 #include "vol.h"
 #include "main.h"
@@ -73,6 +74,7 @@
 #include "recorder.h"
 #include "voice.h"
 #include "pubsub_ids.h"
+#include "cat/lan/cat_lan.h"
 #include "cfg/cfg_api.h"
 #include "cfg/memory.h"
 #include "knobs.h"
@@ -82,6 +84,7 @@
 #include "diag_log.h"
 #include "band_bar.h"
 #include "band_plan.h"
+#include "voice_cmd.h"
 
 #include <unistd.h>
 #include <stdint.h>
@@ -343,6 +346,10 @@ void main_screen_action(press_action_t action) {
             b = !b;
             param_i_set(cfg.dsp.nr(), b);
             msg_update_text_fmt("#FFFFFF NR: %s", b ? "On" : "Off");
+            break;
+
+        case ACTION_VOICE_CMD:
+            voice_cmd_action();
             break;
 
         case ACTION_NB_TOGGLE:
@@ -725,6 +732,7 @@ static void keypad_lock(const event_keypad_t *kp) {
 static void keypad_ptt(const event_keypad_t *kp) {
     switch (kp->state) {
         case KEYPAD_PRESS:
+            cat_lan_local_ptt();    /* the operator takes over from a network TX */
             diag_set_source("front PTT key");
             radio_set_ptt(true);
             diag_set_source("UI");
@@ -1344,6 +1352,7 @@ lv_obj_t * main_screen(lv_obj_t *overlay_scr) {
 
     meter = meter_init(top_container);
     tx_info = tx_info_init(top_container);
+    radio_busy_init();                  /* CAT 7E 05 */
     freq_info_init(top_container);
     clock_init(top_container);
 

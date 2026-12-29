@@ -28,7 +28,7 @@ target_sources(${PROJECT_NAME} PUBLIC
     rtty.c screenshot.c display.cpp gps.c
     rtty_tx.c rtty_sql.c rtty_buttons.c digi_qso.c digi_next.c
     digi_txq.c digi_text.c digi_log.c digi_qso_menu.c rtty_afc.c
-    ui_list.c app_info.c
+    ui_list.c app_info.c radio_busy.c
     app_radio.c
     dialog.c dialog_swrscan.c
     dxcc.c
@@ -54,6 +54,7 @@ target_sources(${PROJECT_NAME} PUBLIC
     # WSPR
     dialog_wspr.c wspr_app.c wspr_worker.c wspr_demod.c wspr_fano.c
     wspr_encode.c wspr_mod.c wspr_spec.c wspr_map.c wspr_net.c wsprd/wsprd_utils.c wsprd/nhash.c
+    fst4w_decode.c fst4w_ldpc.c
     psk_reporter.c
     # JS8
     dialog_js8.c js8_wf.c js8_clock.c
@@ -69,6 +70,8 @@ target_sources(${PROJECT_NAME} PUBLIC
     dialog_navtex.c navtex/decoder.c navtex/sitorb.c navtex/bulletin.c
     # SSTV
     dialog_sstv.c sstv_resources.c sstv/decoder.c sstv/encoder.c sstv/autodetect.c sstv/vis.c sstv/linesync.c sstv/preview.c sstv/sstv_denoise.c sstv/sstv_dnn.c sstv/syncgrid.c
+    # OpenVoiceCommand: the recogniser, ovcd, is a package of its own
+    voice_cmd.c voice_ctrl.cpp voice_help.c
 )
 
 add_subdirectory(fonts)

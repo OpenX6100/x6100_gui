@@ -107,13 +107,18 @@ src/gps.h
 ### A03 · CAT control (USB and network)
 Icom CI-V emulation for PC programs over the USB serial port and the
 network (`cat/lan/`), and the spectrum stream to the PC.
-**Look hard at:** CAT PTT (`0x1C`) keys the mic path, `radio_set_ptt()`;
-a CAT client connecting can key the radio (suspect in the 2026-10-13
+**Look hard at:** CAT PTT (`0x1C`): over USB it keys the mic path
+(`radio_set_ptt()`); over the network it keys the modem with the client's
+TX audio (`radio_set_modem()`), or the mic path with Settings > Network TX
+audio = Radio mic or a client that sends none, and is released when the
+client goes away; a CAT client connecting can key the radio (suspect in the 2026-10-13
 start-up TX); input parsing (lengths, truncated packets); thread safety
 with the GUI.
 
 ```files
 src/cat/
+src/radio_busy.c
+src/radio_busy.h
 ```
 
 ### A04 · DSP, audio, transmit audio and level
@@ -693,6 +698,39 @@ src/js8/macros.hpp
 src/js8/datafile.cpp
 src/js8/datafile.hpp
 src/js8/strutil.hpp
+```
+
+### A32 · OpenVoiceCommand: voice commands
+The GUI side of OpenVoiceCommand: the key that listens, the microphone
+or headset capture, starting and talking to the recogniser `ovcd` (a
+program of its own, not in this repository), the actions its words
+lead to, the spoken answers, and the help Settings > Voice shows.
+**Look hard at:** no command may leave the radio transmitting; `ovcd`
+missing, slow or crashing must not hang the GUI; the headset goes back
+to A2DP after a command.
+
+```files
+src/voice_cmd.c
+src/voice_cmd.h
+src/voice_ctrl.cpp
+src/voice_help.c
+src/voice_help.h
+```
+
+### A33 · FST4W receive
+FST4W-120 in the WSPR window: WSJT-X's FST4 decoder ported to C (the
+candidate search, sync, bit metrics, the (240,74) LDPC code with its
+ordered-statistics decoder, the 50-bit messages), run on a thread of its
+own on a copy of the WSPR worker's baseband.
+**Look hard at:** the thread's start, stop and hand-over of spots in
+wspr_worker.c; a decode that runs into the next slot (its spots must keep
+their own slot's time, also after a transmission); array bounds in the bit metrics and the OSD.
+
+```files
+src/fst4w_decode.c
+src/fst4w_decode.h
+src/fst4w_ldpc.c
+src/fst4w_ldpc.h
 ```
 
 ## Not hunted
