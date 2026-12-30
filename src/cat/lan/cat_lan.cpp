@@ -497,21 +497,28 @@ static void process_control_packet(const uint8_t *buf, size_t len, const sockadd
         return;
     }
 
-    switch (auth_state) {
-    case ST_LISTENING:
-        if (in->type == 0x03) {
-            LV_LOG_INFO("LAN: are-you-there received");
-            client_ctrl        = *src;
-            client_ctrl_valid  = true;
-            remote_id          = in->sentid;
-            last_ping_time     = std::chrono::steady_clock::now();
-            send_control(fd_control, 0x04, 0, false, &client_ctrl);
-            send_control(fd_control, 0x06, 0x01, false, &client_ctrl);
-            auth_state = ST_AYT_SENT;
-        }
-        break;
+    // Are-you-there: a new session for whoever says it (control_allowed() has
+    // kept out others than a logged-in station), with nothing left of the one
+    // before: it may have gone away at any step, with or without a close
+    if (in->type == 0x03) {
+        LV_LOG_INFO("LAN: are-you-there received");
+        end_session();
+        client_ctrl       = *src;
+        client_ctrl_valid = true;
+        remote_id         = in->sentid;
+        last_ping_time    = std::chrono::steady_clock::now();
+        token             = 0;
+        send_seq          = 1;
+        civ_send_seq      = 0;
+        auth_seq          = 0x30;
+        tok_request       = 0;
+        send_control(fd_control, 0x04, 0, false, &client_ctrl);
+        send_control(fd_control, 0x06, 0x01, false, &client_ctrl);
+        auth_state = ST_AYT_SENT;
+        return;
+    }
 
-    case ST_AYT_SENT:
+    if (auth_state == ST_AYT_SENT) {
         if (in->type == 0x06) {
             LV_LOG_INFO("LAN: I-am-ready received");
             remote_id = in->sentid;
@@ -520,26 +527,6 @@ static void process_control_packet(const uint8_t *buf, size_t len, const sockadd
             send_control(fd_control, 0x04, 0, false, &client_ctrl);
             send_control(fd_control, 0x06, 0x01, false, &client_ctrl);
         }
-        break;
-
-    default:
-        if (in->type == 0x03) {
-            LV_LOG_INFO("LAN: re-AYT received, restarting auth");
-            end_session();
-            client_ctrl       = *src;
-            client_ctrl_valid = true;
-            remote_id         = in->sentid;
-            last_ping_time    = std::chrono::steady_clock::now();
-            token             = 0;
-            send_seq          = 1;
-            civ_send_seq      = 0;
-            auth_seq          = 0x30;
-            tok_request       = 0;
-            send_control(fd_control, 0x04, 0, false, &client_ctrl);
-            send_control(fd_control, 0x06, 0x01, false, &client_ctrl);
-            auth_state = ST_AYT_SENT;
-        }
-        break;
     }
 }
 
