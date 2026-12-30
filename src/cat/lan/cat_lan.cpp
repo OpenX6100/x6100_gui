@@ -517,6 +517,13 @@ static void process_control_packet(const uint8_t *buf, size_t len, const sockadd
             remote_id = in->sentid;
             auth_state = ST_LOGIN_PENDING;
         } else {
+            // Said again, or by another client: the one before went away
+            // without a close, and the answer must not go to it
+            if (in->type == 0x03) {
+                client_ctrl    = *src;
+                remote_id      = in->sentid;
+                last_ping_time = std::chrono::steady_clock::now();
+            }
             send_control(fd_control, 0x04, 0, false, &client_ctrl);
             send_control(fd_control, 0x06, 0x01, false, &client_ctrl);
         }

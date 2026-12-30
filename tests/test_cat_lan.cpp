@@ -459,6 +459,36 @@ TEST_CASE("Network CAT: nothing without the login, and only the logged-in statio
     cat_lan_destruct();
 }
 
+// A client that says are-you-there and goes away before the login (closed,
+// its network lost, a probe) must not keep the radio from the next one.
+TEST_CASE("Network CAT: a connection given up before the login doesn't block the next client", "[cat][lan]") {
+    TestDbGuard     db;
+    SettingsManager mgr;
+    REQUIRE(store_save<int32_t>(StorageType::GLOBAL, 0, "band_id", 5) == SUCCESS);
+    mgr.init_load();
+    cfg_set_instance(&mgr);
+    civ_set_ports(&ports);
+    REQUIRE(cat_lan_init(&ports) == 0);
+
+    Client gone("127.0.0.2", 0xA1);
+    gone.control(CONTROL, 0x03);
+    CHECK_FALSE(gone.replies().empty());
+
+    // The next one, from another address and port: answered and logged in
+    Client next("127.0.0.1", 0xB1);
+    next.control(CONTROL, 0x03);
+    CHECK(Client::has(next.replies(), CONTROL_SIZE));
+    CHECK(gone.replies().empty());
+    next.control(CONTROL, 0x06);
+    next.replies();
+    next.login("root", "root");
+    CHECK(next.login_answer() == 1);
+
+    next.control(CONTROL, CTL_TYPE_CLOSE);
+    settle();
+    cat_lan_destruct();
+}
+
 // ---- TX from the network: released when the client goes away -----------------
 
 namespace {
