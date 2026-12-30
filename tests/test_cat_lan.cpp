@@ -486,6 +486,20 @@ TEST_CASE("Network CAT: a connection given up before the login doesn't block the
 
     next.control(CONTROL, CTL_TYPE_CLOSE);
     settle();
+
+    // Every session after a close starts as the first one: its packets
+    // are numbered from 1 again
+    for (uint32_t i = 0; i < 3; i++) {
+        Client               again("127.0.0.1", 0xC1 + i);
+        std::vector<uint8_t> p;
+        again.hello();
+        again.login("root", "root");
+        REQUIRE(Client::has(again.replies(), LOGIN_RESPONSE_SIZE, &p));
+        CHECK(((const login_response_packet_t *)p.data())->error == 0);
+        CHECK(((const login_response_packet_t *)p.data())->seq == 1);
+        again.control(CONTROL, CTL_TYPE_CLOSE);
+        settle();
+    }
     cat_lan_destruct();
 }
 
